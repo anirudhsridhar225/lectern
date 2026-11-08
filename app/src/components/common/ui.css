@@ -1,0 +1,74 @@
+/* Shared UI primitives (imported once by App.svelte). Available to every component:
+   .btn .btn-primary .btn-ghost .btn-danger .icon-btn .input .field .seg .kbd .spin */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 36px; padding: 0 14px; border-radius: var(--radius-m);
+  font-weight: 550; font-size: 14px; white-space: nowrap;
+  background: var(--bg-elev); color: var(--fg); border: 1px solid var(--border);
+  transition: background .15s, border-color .15s, transform .1s, opacity .15s;
+}
+.btn:hover { background: color-mix(in srgb, var(--bg-elev), var(--fg) 5%); }
+.btn:active { transform: scale(.98); }
+.btn:disabled { opacity: .5; pointer-events: none; }
+.btn-primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+.btn-primary:hover { background: color-mix(in srgb, var(--accent), var(--fg) 12%); }
+.btn-ghost { background: transparent; border-color: transparent; }
+.btn-ghost:hover { background: var(--bg-hover); }
+.btn-danger { color: var(--accent); }
+.btn-danger.btn-primary { color: var(--accent-fg); }
+
+.icon-btn {
+  display: inline-grid; place-items: center; flex: none;
+  width: 34px; height: 34px; border-radius: var(--radius-s); color: var(--fg-muted);
+  transition: background .15s, color .15s, transform .1s;
+}
+.icon-btn:hover { background: var(--bg-hover); color: var(--fg); }
+.icon-btn:active { transform: scale(.94); }
+.icon-btn:disabled { opacity: .4; pointer-events: none; }
+.icon-btn.on { color: var(--accent); }
+@media (pointer: coarse) {
+  .icon-btn { width: 44px; height: 44px; }
+  .btn { min-height: 44px; }
+}
+
+.input {
+  width: 100%; min-height: 40px; padding: 8px 12px; border-radius: var(--radius-m);
+  background: var(--bg-sunken); border: 1px solid var(--border); outline: none;
+  transition: border-color .15s, box-shadow .15s, background .15s; user-select: text;
+}
+.input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--bg-elev); }
+.input::placeholder { color: var(--fg-faint); }
+@media (pointer: coarse) { .input { min-height: 44px; font-size: 16px; } }
+
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > span { font-size: 13px; font-weight: 550; color: var(--fg-muted); }
+.field small { color: var(--fg-faint); font-size: 12px; }
+
+.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: var(--radius-m); background: var(--bg-sunken); border: 1px solid var(--border); }
+.seg button {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 28px; padding: 0 12px; border-radius: calc(var(--radius-m) - 3px);
+  font-size: 13px; font-weight: 550; color: var(--fg-muted); transition: background .15s, color .15s, box-shadow .15s;
+}
+.seg button:hover { color: var(--fg); }
+.seg button.active { background: var(--bg-elev); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 0 0 1px var(--border); }
+@media (pointer: coarse) { .seg button { min-height: 36px; } }
+
+.kbd {
+  display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 5px; text-align: center;
+  font: 600 11px/18px var(--font-ui); color: var(--fg-muted);
+  background: var(--bg-sunken); border: 1px solid var(--border); border-bottom-width: 2px;
+}
+
+.spin { animation: lectern-spin .9s linear infinite; }
+@keyframes lectern-spin { to { transform: rotate(360deg); } }
+
+.skeleton {
+  background: linear-gradient(90deg, var(--bg-sunken) 0%, var(--bg-hover) 50%, var(--bg-sunken) 100%);
+  background-size: 200% 100%; animation: lectern-shimmer 1.4s ease-in-out infinite; border-radius: 6px;
+}
+@keyframes lectern-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}

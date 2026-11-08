@@ -1,0 +1,50 @@
+/* Design tokens shared by every component. Use these variables; do not hardcode colors. */
+:root {
+  --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-read: "Literata", "Iowan Old Style", "Charter", Georgia, serif;
+  --radius-s: 6px; --radius-m: 10px; --radius-l: 16px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --sidebar-w: 264px;
+  --list-w: 380px;
+  --ease: cubic-bezier(.2,.7,.2,1);
+
+  --bg: #f7f6f3; --bg-elev: #ffffff; --bg-sunken: #efede8; --bg-hover: rgba(0,0,0,.045);
+  --fg: #1d1c1a; --fg-muted: #6b6862; --fg-faint: #9c9890;
+  --border: rgba(0,0,0,.08);
+  --accent: #c2410c; --accent-fg: #fff; --accent-soft: rgba(194,65,12,.1);
+  --star: #d97706;
+  --shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.06);
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #141413; --bg-elev: #1c1c1a; --bg-sunken: #0f0f0e; --bg-hover: rgba(255,255,255,.05);
+  --fg: #ecebe7; --fg-muted: #a09d96; --fg-faint: #6d6a64;
+  --border: rgba(255,255,255,.08);
+  --accent: #fb923c; --accent-fg: #1a0f07; --accent-soft: rgba(251,146,60,.14);
+  --star: #fbbf24;
+  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35);
+  color-scheme: dark;
+}
+:root[data-theme="sepia"] {
+  --bg: #f4ecd8; --bg-elev: #fbf5e6; --bg-sunken: #ebe1c8; --bg-hover: rgba(91,70,54,.06);
+  --fg: #3b2f25; --fg-muted: #7a6656; --fg-faint: #a69280;
+  --border: rgba(91,70,54,.14);
+  --accent: #a0522d; --accent-fg: #fff; --accent-soft: rgba(160,82,45,.12);
+  --star: #b7791f;
+  --shadow: 0 1px 2px rgba(91,70,54,.08), 0 8px 24px rgba(91,70,54,.1);
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  font-family: var(--font-ui); font-size: 15px; line-height: 1.45;
+  background: var(--bg); color: var(--fg);
+  -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none; user-select: none;
+}
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+input, textarea, select { font: inherit; color: inherit; }
+a { color: var(--accent); }
+::selection { background: var(--accent-soft); }
+.scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; }
