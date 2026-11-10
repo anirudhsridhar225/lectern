@@ -161,7 +161,8 @@ impl Harness {
         let r = self.get(&mut b, &self.authorize_url("xyz")).await;
         assert_eq!(r.status, StatusCode::SEE_OTHER);
         assert_eq!(r.location.as_deref(), Some("/login"));
-        let r = self.post_form(Some(&mut b), "/signup", &[("email", email), ("password", "correct horse battery")]).await;
+        let r =
+            self.post_form(Some(&mut b), "/signup", &[("email", email), ("password", "correct horse battery")]).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text());
         let link = self.last_link("http://localhost:8787/verify");
         let r = self.get(&mut b, link.trim_start_matches("http://localhost:8787")).await;
@@ -200,7 +201,9 @@ impl Harness {
     }
 
     pub async fn sync(&self, token: &str, since: i64, changes: Vec<Record>) -> SyncResponse {
-        let r = self.api("POST", "/v1/sync", token, Some(serde_json::to_value(SyncRequest { since, changes }).unwrap())).await;
+        let r = self
+            .api("POST", "/v1/sync", token, Some(serde_json::to_value(SyncRequest { since, changes }).unwrap()))
+            .await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text());
         r.json()
     }
@@ -216,4 +219,3 @@ pub fn feed(id: &str, updated_at: i64) -> Record {
         data: json!({"url": format!("https://example.com/{id}.xml"), "title": id, "site_url": "", "folder": ""}),
     }
 }
-

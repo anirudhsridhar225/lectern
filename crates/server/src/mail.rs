@@ -2,9 +2,7 @@
 //! tests use the in-memory outbox.
 use std::sync::{Arc, Mutex};
 
-use lettre::{
-    message::header::ContentType, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
-};
+use lettre::{message::header::ContentType, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
 use crate::config::SmtpConfig;
 

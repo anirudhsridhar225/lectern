@@ -24,7 +24,11 @@ fn validate(r: &Record) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub async fn sync(State(state): State<AppState>, user: AuthUser, Json(req): Json<SyncRequest>) -> ApiResult<Json<SyncResponse>> {
+pub async fn sync(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<SyncRequest>,
+) -> ApiResult<Json<SyncResponse>> {
     if req.changes.len() > MAX_PUSH {
         return Err(ApiError::BadRequest(format!("at most {MAX_PUSH} changes per sync")));
     }
@@ -41,7 +45,11 @@ pub async fn sync(State(state): State<AppState>, user: AuthUser, Json(req): Json
 ///
 /// The `users` row lock serializes syncs for one user, so `seq` values commit
 /// in order and a client can never skip past a record still being written.
-pub async fn apply(tx: &mut Transaction<'_, Postgres>, user_id: Uuid, req: &SyncRequest) -> anyhow::Result<SyncResponse> {
+pub async fn apply(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    req: &SyncRequest,
+) -> anyhow::Result<SyncResponse> {
     let (mut seq,): (i64,) = sqlx::query_as("SELECT sync_seq FROM users WHERE id = $1 FOR UPDATE")
         .bind(user_id)
         .fetch_one(&mut **tx)

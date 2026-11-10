@@ -44,17 +44,11 @@ impl User {
     }
 
     pub async fn by_id(db: &PgPool, id: Uuid) -> sqlx::Result<Option<User>> {
-        sqlx::query_as(&format!("SELECT {USER_COLS} FROM users WHERE id = $1"))
-            .bind(id)
-            .fetch_optional(db)
-            .await
+        sqlx::query_as(&format!("SELECT {USER_COLS} FROM users WHERE id = $1")).bind(id).fetch_optional(db).await
     }
 
     pub async fn by_email(db: &PgPool, email: &str) -> sqlx::Result<Option<User>> {
-        sqlx::query_as(&format!("SELECT {USER_COLS} FROM users WHERE email = $1"))
-            .bind(email)
-            .fetch_optional(db)
-            .await
+        sqlx::query_as(&format!("SELECT {USER_COLS} FROM users WHERE email = $1")).bind(email).fetch_optional(db).await
     }
 
     /// Create a user. Returns None if the email is already taken.

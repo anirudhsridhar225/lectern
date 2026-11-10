@@ -91,7 +91,12 @@ impl Config {
             (None, Some(path)) => Some(std::fs::read_to_string(&path).with_context(|| format!("reading {path}"))?),
             (None, None) => None,
         };
-        let apple = match (var("LECTERN_APPLE_SERVICES_ID"), var("LECTERN_APPLE_TEAM_ID"), var("LECTERN_APPLE_KEY_ID"), apple_key) {
+        let apple = match (
+            var("LECTERN_APPLE_SERVICES_ID"),
+            var("LECTERN_APPLE_TEAM_ID"),
+            var("LECTERN_APPLE_KEY_ID"),
+            apple_key,
+        ) {
             (Some(services_id), Some(team_id), Some(key_id), Some(private_key)) => {
                 Some(AppleConfig { services_id, team_id, key_id, private_key })
             }

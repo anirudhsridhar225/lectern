@@ -136,7 +136,8 @@ async fn wrong_password_and_unverified_email(pool: PgPool) {
     let h = setup(pool);
     let mut b = Browser::default();
     h.post_form(Some(&mut b), "/signup", &[("email", "g@example.com"), ("password", "correct horse battery")]).await;
-    let r = h.post_form(Some(&mut b), "/login", &[("email", "g@example.com"), ("password", "correct horse battery")]).await;
+    let r =
+        h.post_form(Some(&mut b), "/login", &[("email", "g@example.com"), ("password", "correct horse battery")]).await;
     assert!(r.text().contains("Confirm your email first"));
     let r = h.post_form(Some(&mut b), "/login", &[("email", "g@example.com"), ("password", "wrong password!!")]).await;
     assert!(r.text().contains("don&#39;t match") || r.text().contains("don't match"), "{}", r.text());

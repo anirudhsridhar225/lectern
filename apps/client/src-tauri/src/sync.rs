@@ -27,9 +27,8 @@ pub fn kick(app: &AppHandle) {
 
 fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
     let mut out = vec![];
-    let mut stmt = db.prepare(
-        "SELECT id, url, title, site_url, folder, updated_at, device_id, deleted FROM feeds WHERE dirty=1",
-    )?;
+    let mut stmt =
+        db.prepare("SELECT id, url, title, site_url, folder, updated_at, device_id, deleted FROM feeds WHERE dirty=1")?;
     for r in stmt.query_map([], |r| {
         Ok(Record {
             kind: KIND_FEED.into(),
@@ -43,9 +42,8 @@ fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
     })? {
         out.push(r?);
     }
-    let mut stmt = db.prepare(
-        "SELECT id, feed_id, read, starred, updated_at, device_id FROM article_state WHERE dirty=1",
-    )?;
+    let mut stmt =
+        db.prepare("SELECT id, feed_id, read, starred, updated_at, device_id FROM article_state WHERE dirty=1")?;
     for r in stmt.query_map([], |r| {
         Ok(Record {
             kind: KIND_ARTICLE_STATE.into(),
@@ -78,9 +76,8 @@ fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
     })? {
         out.push(r?);
     }
-    let mut stmt = db.prepare(
-        "SELECT id, progress, location, last_opened, p_updated_at, p_device_id FROM books WHERE p_dirty=1",
-    )?;
+    let mut stmt =
+        db.prepare("SELECT id, progress, location, last_opened, p_updated_at, p_device_id FROM books WHERE p_dirty=1")?;
     for r in stmt.query_map([], |r| {
         Ok(Record {
             kind: KIND_BOOK_PROGRESS.into(),
@@ -134,8 +131,16 @@ fn apply(db: &Connection, books_dir: &std::path::Path, r: &Record) -> rusqlite::
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0)
                  ON CONFLICT(id) DO UPDATE SET url=?2, title=?3, site_url=?4, folder=?5,
                     updated_at=?6, device_id=?7, deleted=?8, dirty=0",
-                params![r.id, s(d, "url"), s(d, "title"), s(d, "site_url"), s(d, "folder"),
-                        r.updated_at, r.device_id, r.deleted],
+                params![
+                    r.id,
+                    s(d, "url"),
+                    s(d, "title"),
+                    s(d, "site_url"),
+                    s(d, "folder"),
+                    r.updated_at,
+                    r.device_id,
+                    r.deleted
+                ],
             )?;
             if r.deleted {
                 db.execute("DELETE FROM articles WHERE feed_id=?1", [&r.id])?;
@@ -159,7 +164,10 @@ fn apply(db: &Connection, books_dir: &std::path::Path, r: &Record) -> rusqlite::
             if local.as_ref().is_some_and(|(u, dev)| !r.wins_over(*u, dev)) {
                 return Ok(false);
             }
-            let kind = match s(d, "kind").as_str() { "epub" => "epub", _ => "pdf" };
+            let kind = match s(d, "kind").as_str() {
+                "epub" => "epub",
+                _ => "pdf",
+            };
             let i = |k: &str| d.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
             db.execute(
                 "INSERT INTO books(id, kind, title, author, file_name, size, added_at, cover, updated_at, device_id, deleted, dirty, local, uploaded)
@@ -190,8 +198,14 @@ fn apply(db: &Connection, books_dir: &std::path::Path, r: &Record) -> rusqlite::
             db.execute(
                 "UPDATE books SET progress=?2, location=?3, last_opened=?4, p_updated_at=?5, p_device_id=?6, p_dirty=0
                  WHERE id=?1",
-                params![r.id, d.get("progress").and_then(|x| x.as_f64()).unwrap_or(0.0), s(d, "location"),
-                        d.get("last_opened").and_then(|x| x.as_i64()).unwrap_or(0), r.updated_at, r.device_id],
+                params![
+                    r.id,
+                    d.get("progress").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                    s(d, "location"),
+                    d.get("last_opened").and_then(|x| x.as_i64()).unwrap_or(0),
+                    r.updated_at,
+                    r.device_id
+                ],
             )?;
         }
         _ => return Ok(false),

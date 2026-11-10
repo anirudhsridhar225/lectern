@@ -45,7 +45,10 @@ pub fn routes() -> Router<AppState> {
         .route("/passkey/register/finish", post(passkey::register_finish))
         .route("/passkey/{id}/delete", post(passkey::delete))
         .route("/static/style.css", get(|| async { asset("text/css", include_str!("../../static/style.css")) }))
-        .route("/static/passkey.js", get(|| async { asset("text/javascript", include_str!("../../static/passkey.js")) }))
+        .route(
+            "/static/passkey.js",
+            get(|| async { asset("text/javascript", include_str!("../../static/passkey.js")) }),
+        )
 }
 
 fn asset(mime: &'static str, body: &'static str) -> Response {
@@ -81,7 +84,9 @@ pub fn with_security_headers<S: Clone + Send + Sync + 'static>(r: Router<S>) -> 
     use tower_http::set_header::SetResponseHeaderLayer;
     r.layer(SetResponseHeaderLayer::if_not_present(
         header::CONTENT_SECURITY_POLICY,
-        header::HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"),
+        header::HeaderValue::from_static(
+            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+        ),
     ))
     .layer(SetResponseHeaderLayer::if_not_present(
         header::REFERRER_POLICY,
@@ -124,7 +129,11 @@ struct UnlinkPath {
     provider: String,
 }
 
-async fn unlink(State(state): State<AppState>, jar: PrivateCookieJar, Path(p): Path<UnlinkPath>) -> WebResult<Response> {
+async fn unlink(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Path(p): Path<UnlinkPath>,
+) -> WebResult<Response> {
     let Some(user) = browser::current_user(&state, &jar).await? else {
         return Ok(Redirect::to("/login").into_response());
     };
@@ -162,7 +171,11 @@ struct DeleteForm {
     confirm: String,
 }
 
-async fn delete_account(State(state): State<AppState>, jar: PrivateCookieJar, Form(f): Form<DeleteForm>) -> WebResult<Response> {
+async fn delete_account(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Form(f): Form<DeleteForm>,
+) -> WebResult<Response> {
     let Some(user) = browser::current_user(&state, &jar).await? else {
         return Ok(Redirect::to("/login").into_response());
     };

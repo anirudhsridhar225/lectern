@@ -48,11 +48,8 @@ impl FromRef<AppState> for Key {
 
 impl AppState {
     pub fn new(cfg: Config, db: PgPool, mailer: Mailer) -> anyhow::Result<Self> {
-        let rp_id = cfg
-            .public_url
-            .host_str()
-            .ok_or_else(|| anyhow::anyhow!("LECTERN_PUBLIC_URL has no host"))?
-            .to_string();
+        let rp_id =
+            cfg.public_url.host_str().ok_or_else(|| anyhow::anyhow!("LECTERN_PUBLIC_URL has no host"))?.to_string();
         let webauthn = WebauthnBuilder::new(&rp_id, &cfg.public_url)?.rp_name("Lectern").build()?;
         let http = reqwest::Client::builder()
             .user_agent(concat!("lectern-server/", env!("CARGO_PKG_VERSION")))

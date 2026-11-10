@@ -47,7 +47,12 @@ pub async fn get(State(state): State<AppState>, user: AuthUser, Path(sha): Path<
 
 /// Upload a file. The bytes are always required (and hashed), even when the
 /// server already has them, so nobody can claim a file just by knowing its hash.
-pub async fn put(State(state): State<AppState>, user: AuthUser, Path(sha): Path<String>, body: Bytes) -> ApiResult<StatusCode> {
+pub async fn put(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(sha): Path<String>,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
     check_sha(&sha)?;
     if hex::encode(Sha256::digest(&body)) != sha {
         return Err(ApiError::BadRequest("sha256 mismatch".into()));
