@@ -1,7 +1,10 @@
 target/
 node_modules/
-app/dist/
-app/src-tauri/gen/schemas/
+apps/client/dist/
+apps/client/src-tauri/gen/schemas/
+.vite/
 *.db
 *.db-*
 sync-data/
+.env
+deploy/.env.prod

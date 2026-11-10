@@ -1,0 +1,23 @@
+# Local development stack: `mise run db:up` (or `docker compose up -d`).
+#   Postgres  localhost:5432   user/password/db: lectern
+#   Mailpit   http://localhost:8025 shows every email the server sends (SMTP on :1025)
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: lectern
+      POSTGRES_PASSWORD: lectern
+      POSTGRES_DB: lectern
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lectern"]
+      interval: 2s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["8025:8025", "1025:1025"]
+
+volumes:
+  pgdata:

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<h1>Sign in</h1>
+{% if let Some(d) = device %}<p class="hint">to use Lectern on {{ d }}</p>{% endif %}
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+
+<button class="btn passkey" type="button" data-passkey-login hidden>Sign in with a passkey</button>
+{% include "_providers.html" %}
+
+<form method="post" action="/login" class="form">
+  <label>Email <input name="email" type="email" autocomplete="username webauthn" required value="{{ email }}" autofocus></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button class="btn primary" type="submit">Sign in</button>
+</form>
+<p class="links">
+  <a href="/forgot">Forgot password?</a>
+  {% if signups %} · <a href="/signup">Create an account</a>{% endif %}
+</p>
+<p class="error" data-passkey-error hidden></p>
+{% endblock %}

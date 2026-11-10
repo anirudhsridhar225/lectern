@@ -2,19 +2,20 @@
 
 Repository layout:
 
-| Path              | What                                                  |
-|-------------------|-------------------------------------------------------|
-| `app/`            | Tauri v2 app (Svelte frontend in `app/src`)           |
-| `app/src-tauri/`  | Rust core (`lectern` crate, lib `lectern_lib`)        |
-| `app/src-tauri/gen/android/` | Generated Android Studio / Gradle project  |
-| `sync-server/`    | Self-hostable sync server (`lectern-sync-server`)     |
-| `proto/`          | Wire types shared by app and server                   |
-| `scripts/`        | `env.sh` (toolchain env), `android.sh` (build helper) |
+| Path                                  | What                                                   |
+|---------------------------------------|--------------------------------------------------------|
+| `apps/client/`                        | Tauri v2 app (Svelte frontend in `apps/client/src`)    |
+| `apps/client/src-tauri/`              | Rust core (`lectern` crate, lib `lectern_lib`)         |
+| `apps/client/src-tauri/gen/android/`  | Generated Android Studio / Gradle project              |
+| `crates/server/`                      | Multi-user sync + auth server (`lectern-server`)       |
+| `crates/proto/`                       | Wire types shared by app and server                    |
+| `deploy/`                             | Server Dockerfile and production compose example       |
+| `scripts/`                            | `env.sh` (toolchain env), `android.sh` (build helper)  |
 
 ## Prerequisites
 
 - Rust (stable) through rustup
-- Node.js 20+ and npm (`cd app && npm install`)
+- Node.js 20+ and pnpm (`pnpm install` at the repo root; `mise install` provides pnpm)
 - **Desktop (Linux):** WebKitGTK and related libraries. On Arch:
 
   ```sh
@@ -54,46 +55,46 @@ exported are kept.
 ## Desktop
 
 ```sh
-cd app
-npm install
-npm run tauri dev       # Vite dev server on :1420 plus the native window, with hot reload
-npm run tauri build     # release bundles in target/release/bundle/ (deb, rpm, AppImage)
+cd apps/client
+pnpm install
+pnpm tauri dev       # Vite dev server on :1420 plus the native window, with hot reload
+pnpm tauri build     # release bundles in target/release/bundle/ (deb, rpm, AppImage)
 ```
 
 The Cargo workspace root is the repository root, so build output goes to
-`./target`, not to `app/src-tauri/target`.
+`./target`, not to `apps/client/src-tauri/target`.
 
 ## Android
 
-The project in `app/src-tauri/gen/android` comes from `npx tauri android init`.
-Regenerate it only if you have to: `rm -rf app/src-tauri/gen/android && npx tauri android init`.
+The project in `apps/client/src-tauri/gen/android` comes from `pnpm tauri android init`.
+Regenerate it only if you have to: `rm -rf apps/client/src-tauri/gen/android && pnpm tauri android init`.
 Rerunning init drops any manual edits.
 
 ```sh
 source scripts/env.sh
-cd app
+cd apps/client
 
 # Debug APK for 64-bit ARM phones
-npx tauri android build --debug --apk --target aarch64
-#   -> app/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+pnpm tauri android build --debug --apk --target aarch64
+#   -> apps/client/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 
 # Install on a phone with USB debugging enabled
 adb devices
 adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 
 # Live-reload development on a device or emulator
-npx tauri android dev            # add --open to open Android Studio instead
+pnpm tauri android dev            # add --open to open Android Studio instead
 
 # Release APK / AAB (all ABIs unless you pass --target)
-npx tauri android build --apk --target aarch64
-npx tauri android build --aab
+pnpm tauri android build --apk --target aarch64
+pnpm tauri android build --aab
 ```
 
 `scripts/android.sh build|install|dev|release` wraps the same commands.
 
 **Release signing:** release APKs are unsigned until you add signing. Create a
 keystore (`keytool -genkey -v -keystore ~/lectern-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias lectern`),
-write `app/src-tauri/gen/android/keystore.properties` (`storeFile`,
+write `apps/client/src-tauri/gen/android/keystore.properties` (`storeFile`,
 `storePassword`, `keyAlias`, `password`), and add a `signingConfigs.release`
 block that reads it to `gen/android/app/build.gradle.kts`, as described in
 the Tauri "Android code signing" guide. Do not commit the keystore.
@@ -108,100 +109,124 @@ works in release builds. The policy does apply to the WebView, so `http://`
 images inside articles will not load in release builds unless the reader
 proxies or rewrites them.
 
-## Sync server
+## Server
 
-The server is a single binary. It keeps a SQLite database and a
-content-addressed blob store in one data directory.
+`crates/server` (`lectern-server`) is one binary: accounts and sign-in, the
+OAuth endpoints the app signs in through, record sync, and book-file storage.
+It needs Postgres and a data directory for book files.
 
-| Env var         | Default         | Meaning                                         |
-|-----------------|-----------------|-------------------------------------------------|
-| `LECTERN_TOKEN` | (required)      | Shared secret, at least 16 chars; apps send it as `Authorization: Bearer …` |
-| `LECTERN_DATA`  | `./sync-data`   | Data dir (`lectern.db`, `blobs/`)               |
-| `LECTERN_ADDR`  | `0.0.0.0:8787`  | Listen address                                  |
-| `RUST_LOG`      | `info,tower_http=info` | Log filter                               |
+### How sign-in works
 
-API: `GET /health`, `POST /sync` (JSON `{since, changes:[Record]}` returns
-`{cursor, changes}`, last-writer-wins on `(updated_at, device_id)`), and
-`PUT/GET/HEAD /blobs/{sha256-hex}`. PUT bodies must hash to the path.
+The app is an OAuth 2.0 public client (authorization code + PKCE, RFC 8252).
+**Settings → Account & sync → Sign in** opens `{server}/oauth/authorize` in the
+system browser. The server's own pages handle email + password, passkeys,
+Google and Apple, then redirect back to the app with a one-time code:
 
-### Run it directly
+- desktop: `http://127.0.0.1:{random port}/callback` (a listener the app opens for the sign-in)
+- Android / iOS: `lectern://auth/callback` (deep link)
 
-```sh
-cargo build --release -p lectern-sync-server
-LECTERN_TOKEN="$(openssl rand -hex 24)" LECTERN_DATA=/var/lib/lectern \
-  ./target/release/lectern-sync-server
-curl http://localhost:8787/health   # -> ok
-```
+The app trades the code for a 15-minute access token and a refresh token that
+rotates on every use. Each signed-in device is a session the user can sign out
+from **Settings → Devices** or that a password reset revokes. Sign-in happens
+in the browser rather than in the app because Google and Apple refuse
+embedded webviews and passkeys are bound to the server's domain.
 
-### systemd
-
-`/etc/systemd/system/lectern-sync.service`:
-
-```ini
-[Unit]
-Description=Lectern sync server
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=/usr/local/bin/lectern-sync-server
-Environment=LECTERN_DATA=/var/lib/lectern
-Environment=LECTERN_ADDR=127.0.0.1:8787
-# Holds LECTERN_TOKEN=...  (chmod 600)
-EnvironmentFile=/etc/lectern-sync.env
-DynamicUser=yes
-StateDirectory=lectern
-Restart=on-failure
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-
-[Install]
-WantedBy=multi-user.target
-```
+### Local development
 
 ```sh
-sudo install -m755 target/release/lectern-sync-server /usr/local/bin/
-echo "LECTERN_TOKEN=$(openssl rand -hex 24)" | sudo tee /etc/lectern-sync.env >/dev/null
-sudo chmod 600 /etc/lectern-sync.env
-sudo systemctl daemon-reload && sudo systemctl enable --now lectern-sync
+cp .env.example .env     # mise loads it
+mise run db:up           # Postgres on :5432, Mailpit on http://localhost:8025
+mise run dev:server      # http://localhost:8787
+mise run dev             # desktop app; set the server URL to http://localhost:8787
 ```
 
-For a user-level service without root, put the unit in
-`~/.config/systemd/user/`, drop `DynamicUser`/`StateDirectory`, set
-`LECTERN_DATA=%h/.local/share/lectern-sync`, then run
-`systemctl --user enable --now lectern-sync` and `loginctl enable-linger $USER`.
+Emails (verification, password reset) show up in Mailpit. Without
+`LECTERN_SMTP_URL` the server prints them to its log instead.
 
-### Docker
+`mise run test` runs the Rust tests, including the server's integration tests,
+which create a throwaway database per test from `DATABASE_URL`.
+
+To sign in from an Android device or emulator, the server URL has to be
+reachable from it (e.g. `http://10.0.2.2:8787` in the emulator, and set
+`LECTERN_PUBLIC_URL` to the same value).
+
+### Configuration
+
+| Env var                         | Default         | Meaning |
+|---------------------------------|-----------------|---------|
+| `DATABASE_URL`                  | (required)      | `postgres://user:pass@host/db`; migrations run on startup |
+| `LECTERN_PUBLIC_URL`            | (required)      | Public base URL, e.g. `https://lectern.example.com`. Used in email links, OAuth redirect URIs and as the passkey domain |
+| `LECTERN_SECRET`                | (required)      | 32+ random characters (`openssl rand -hex 32`). Signs access tokens and encrypts browser cookies. Changing it signs every device out |
+| `LECTERN_DATA`                  | `./sync-data`   | Data dir; book files go in `blobs/` |
+| `LECTERN_ADDR`                  | `0.0.0.0:8787`  | Listen address |
+| `LECTERN_ALLOW_SIGNUPS`         | `true`          | `false` closes registration (existing users can still sign in) |
+| `LECTERN_BEHIND_PROXY`          | `false`         | Trust `X-Forwarded-For` for rate limiting. Set it only behind a reverse proxy |
+| `LECTERN_SMTP_URL`, `LECTERN_SMTP_FROM` | (unset) | e.g. `smtps://user:pass@smtp.example.com` and `Lectern <no-reply@example.com>`. Required in production: email + password accounts need verification and reset emails |
+| `LECTERN_GOOGLE_CLIENT_ID`, `LECTERN_GOOGLE_CLIENT_SECRET` | (unset) | Enables "Continue with Google" |
+| `LECTERN_APPLE_SERVICES_ID`, `LECTERN_APPLE_TEAM_ID`, `LECTERN_APPLE_KEY_ID`, `LECTERN_APPLE_PRIVATE_KEY` (or `_FILE`) | (unset) | Enables "Continue with Apple" |
+
+### Google sign-in
+
+1. Google Cloud console → APIs & Services → Credentials → **Create OAuth client ID** → type **Web application**.
+2. Authorized redirect URI: `{LECTERN_PUBLIC_URL}/auth/google/callback`.
+3. Put the client ID and secret in `LECTERN_GOOGLE_CLIENT_ID` / `_SECRET`.
+4. Configure the OAuth consent screen (scopes: `openid`, `email`, `profile`).
+
+### Apple sign-in
+
+Needs a paid Apple Developer account.
+
+1. Certificates, Identifiers & Profiles → Identifiers → **Services IDs** → create one
+   (e.g. `com.example.lectern.web`); that is `LECTERN_APPLE_SERVICES_ID`.
+2. Enable **Sign in with Apple** on it. Domain: your server's host. Return URL:
+   `{LECTERN_PUBLIC_URL}/auth/apple/callback`.
+3. Keys → create a key with **Sign in with Apple**, download the `.p8` file.
+   Its Key ID is `LECTERN_APPLE_KEY_ID`; your Team ID is `LECTERN_APPLE_TEAM_ID`;
+   point `LECTERN_APPLE_PRIVATE_KEY_FILE` at the `.p8`.
+
+Apple only returns the user's name and email on the very first sign-in.
+
+### Passkeys
+
+Nothing to configure: the passkey domain is the host of `LECTERN_PUBLIC_URL`.
+Users add passkeys from their account page (**Settings → Manage account**).
+Browsers require HTTPS for passkeys (plain `http://localhost` is allowed for development).
+
+### Accounts and data
+
+- Each user's records and book files are private to them. Files are stored once
+  on disk by SHA-256; a user can only download a file they uploaded.
+- Signing in with Google or Apple links to an existing account when both sides
+  have a verified email address; otherwise it creates a new account.
+- Users delete their account (and its data and orphaned book files) from the
+  account page.
+- Signing in on a device that last synced a *different* account asks before
+  removing that account's local data.
+
+### Production with Docker
 
 ```sh
-# from the repository root
-docker build -f sync-server/Dockerfile -t lectern-sync .
-docker run -d --name lectern-sync --restart unless-stopped \
-  -p 8787:8787 -e LECTERN_TOKEN="$(openssl rand -hex 24)" \
-  -v lectern-data:/data lectern-sync
+cp deploy/.env.prod.example deploy/.env.prod   # fill it in
+docker compose -f deploy/compose.prod.yaml --env-file deploy/.env.prod up -d
 ```
 
-`sync-server/Dockerfile.dockerignore` keeps the build context down to `Cargo.*`, `proto/` and `sync-server/`.
+This runs the server and Postgres, with the server on `127.0.0.1:8787`. Put a
+TLS reverse proxy in front, for example Caddy:
 
-### TLS / exposure
+```
+lectern.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
 
-The server speaks plain HTTP. The token travels in a header, so put it
-behind HTTPS before exposing it beyond your LAN. Options: Caddy
-(`lectern.example.com { reverse_proxy 127.0.0.1:8787 }`), or Tailscale
-(`tailscale serve --bg 8787` gives you `https://<host>.<tailnet>.ts.net`).
-Uploads of books can be large: the server accepts bodies up to 1 GiB, so
-raise any proxy limits to match (nginx: `client_max_body_size 1g;`).
+Back up the Postgres volume and the `blobs` volume together.
 
-### Pointing the app at it
+### Without Docker
 
-In the app's sync settings, enter:
+```sh
+cargo build --release -p lectern-server
+DATABASE_URL=… LECTERN_PUBLIC_URL=… LECTERN_SECRET=… ./target/release/lectern-server
+```
 
-- **Server URL:** e.g. `https://lectern.example.com` or `http://192.168.1.10:8787` (no trailing slash needed)
-- **Token:** the same value as `LECTERN_TOKEN`
-
-The app stores both in its local database (`set_sync_config`) and syncs
-feeds, read/star state, library metadata, reading progress and book files.
-Changing the server URL resets the local sync cursor, so the next sync is a
-full one.
+A systemd unit only needs `ExecStart=/usr/local/bin/lectern-server`, an
+`EnvironmentFile=` with the variables above, and `Restart=on-failure`.

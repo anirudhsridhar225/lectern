@@ -1,0 +1,5 @@
+{
+  "name": "lectern-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.20.0"
+}

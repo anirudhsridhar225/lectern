@@ -1,8 +1,0 @@
-# BuildKit uses this for `docker build -f sync-server/Dockerfile .`
-*
-!Cargo.toml
-!Cargo.lock
-!proto/
-!sync-server/
-sync-server/Dockerfile*
-**/target
