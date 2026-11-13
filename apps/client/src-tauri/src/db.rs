@@ -120,6 +120,10 @@ fn migrate_p2p(conn: &Connection) -> rusqlite::Result<()> {
             r.get(0)
         })?;
     conn.execute_batch(P2P_SCHEMA)?;
+    // Phase 3: how the last sync reached each peer ('lan' | 'direct' | 'relay').
+    if !has_column(conn, "peer_state", "path")? {
+        conn.execute_batch("ALTER TABLE peer_state ADD COLUMN path TEXT NOT NULL DEFAULT ''")?;
+    }
     if fresh {
         // Existing records predate the changelog: give each one a seq so peers get them.
         conn.execute_batch(

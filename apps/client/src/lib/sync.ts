@@ -1,7 +1,7 @@
 // Background sync orchestration. Call startSync() once at app start; call
 // scheduleSync() after any local change that should be pushed (debounced 3s).
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { api, hooks, onAuthChanged, type AuthEvent, type SyncResult } from "./api";
+import { api, hooks, onAuthChanged, onP2pSynced, type AuthEvent, type SyncResult } from "./api";
 import { confirmDialog, toast } from "./ui.svelte";
 import { errMsg } from "./util";
 import { dataVersion } from "./nav.svelte";
@@ -40,17 +40,28 @@ export function onSyncDone(fn: () => void): () => void {
 }
 
 /**
- * Sync right now (coalesces with an in-flight sync). Resolves null when sync is not
- * configured. Rejects on error. Bumps dataVersion.n when records were pulled.
+ * Sync right now (coalesces with an in-flight sync): with the server if signed in, and
+ * with paired devices if any. Resolves to the server result (null when not signed in).
+ * Rejects on a server error; P2P errors are recorded per device (Settings → Devices).
+ * Bumps dataVersion.n when anything arrived.
  */
 export function syncNow(): Promise<SyncResult | null> {
   if (running) return running;
   running = (async () => {
     try {
-      if (!(await isSyncConfigured())) return null;
-      const r = await api.syncNow();
-      if (r.pulled > 0) dataVersion.n++;
-      return r;
+      let server: SyncResult | null = null;
+      let serverError: unknown = null;
+      if (await isSyncConfigured()) {
+        try {
+          server = await api.syncNow();
+        } catch (e) {
+          serverError = e;
+        }
+      }
+      const p2p = await api.p2pSyncNow().catch(() => null);
+      if ((server?.pulled ?? 0) + (p2p?.pulled ?? 0) + (p2p?.downloaded ?? 0) > 0) dataVersion.n++;
+      if (serverError) throw serverError;
+      return server;
     } finally {
       running = null;
       listeners.forEach((f) => f());
@@ -80,6 +91,11 @@ export function startSync() {
   document.addEventListener("visibilitychange", onVisible);
   // Rust asks for a sync after sign-in; sign-in/out changes whether sync runs at all.
   listen("sync-requested", () => scheduleSync(0)).then((u) => unlisteners.push(u));
+  // Paired devices pushed changes (or book files arrived) in the background.
+  onP2pSynced(() => {
+    dataVersion.n++;
+    listeners.forEach((f) => f());
+  }).then((u) => unlisteners.push(u));
   onAuthChanged(onAuth).then((u) => unlisteners.push(u));
 }
 

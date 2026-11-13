@@ -117,7 +117,79 @@ export const api = {
   revokeSession: (id: string) => invoke<void>("revoke_session", { id }),
   openAccountPage: (page?: "delete") => invoke<void>("open_account_page", { page }),
   syncNow: () => invoke<SyncResult>("sync_now"),
+
+  // ---------- Devices (P2P) ----------
+  p2pStatus: () => invoke<DevicesStatus>("p2p_status"),
+  /** Starts P2P if needed. The ticket is single-use and expires at `expires_at`. */
+  p2pCreateInvite: () => invoke<Invite>("p2p_create_invite"),
+  /** Join the device that showed `ticket`. Resolves to its name. */
+  p2pPair: (ticket: string) => invoke<string>("p2p_pair", { ticket }),
+  /** Null while P2P isn't running (never paired). */
+  p2pSyncNow: () => invoke<P2pSyncReport | null>("p2p_sync_now"),
+  p2pRevoke: (nodeId: string) => invoke<void>("p2p_revoke", { nodeId }),
+  p2pSetDeviceName: (name: string) => invoke<void>("p2p_set_device_name", { name }),
+  p2pSetNet: (net: NetConfig) => invoke<void>("p2p_set_net", { net }),
+
+  // ---------- What syncs ----------
+  getSyncSettings: () => invoke<SyncSettings>("get_sync_settings"),
+  setSyncCategory: (kind: SyncCategory, enabled: boolean) => invoke<void>("set_sync_category", { kind, enabled }),
+  setDefaultScope: (scope: SyncScope) => invoke<void>("set_default_scope", { scope }),
+  setDownloadPolicy: (policy: DownloadPolicy) => invoke<void>("set_download_policy", { policy }),
+  /** "Keep on this device only" (local) or sync it (synced). */
+  setScope: (kind: "feed" | "book", id: string, scope: SyncScope) =>
+    changed(invoke<void>("set_scope", { kind, id, scope })),
+  /** Delete this device's copy of the file; refused if it might be the last copy. */
+  removeDownload: (id: string) => invoke<void>("remove_download", { id }),
 };
+
+export interface PeerInfo {
+  node_id: string;
+  name: string;
+  added_at: number;
+  last_seen: number; // ms, 0 = never synced
+  last_error: string;
+  path: "" | "lan" | "direct" | "relay";
+}
+
+export interface NetConfig {
+  /** Find devices on the local network (mDNS). */
+  lan: boolean;
+  internet: { mode: "public" } | { mode: "custom"; url: string } | { mode: "off" };
+}
+
+export interface DevicesStatus {
+  node_id: string | null; // null until P2P has started on this device
+  name: string;
+  net: NetConfig;
+  peers: PeerInfo[];
+}
+
+export interface Invite {
+  ticket: string;
+  expires_at: number;
+  qr_svg: string;
+}
+
+export interface P2pSyncReport {
+  pulled: number;
+  peers_ok: number;
+  peers_failed: number;
+  downloaded: number;
+}
+
+export type SyncCategory = "feed" | "article_state" | "book" | "book_progress";
+export type DownloadPolicy = "auto" | "on_open" | "never";
+
+export interface SyncSettings {
+  categories: [SyncCategory, boolean][];
+  default_scope: SyncScope;
+  download_policy: DownloadPolicy;
+}
+
+/** P2P pulled changes or downloaded files in the background. */
+export function onP2pSynced(fn: (r: P2pSyncReport) => void): Promise<UnlistenFn> {
+  return listen<P2pSyncReport>("p2p-synced", (e) => fn(e.payload));
+}
 
 export type AuthEvent =
   | { status: "signed-in"; email: string | null }

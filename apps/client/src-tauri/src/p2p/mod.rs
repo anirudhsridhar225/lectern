@@ -170,17 +170,20 @@ impl Node {
     }
 
     /// A one-time pairing ticket (show as QR or text). Valid for 10 minutes.
-    pub fn create_invite(&self) -> anyhow::Result<String> {
+    pub fn create_invite(&self) -> anyhow::Result<Invite> {
         let token = hex::encode(rand::random::<[u8; 16]>());
         {
             let mut invites = self.invites.lock().unwrap_or_else(|e| e.into_inner());
             invites.retain(|_, at| at.elapsed() < INVITE_TTL);
             invites.insert(token.clone(), Instant::now());
         }
-        let ticket =
-            Ticket { addr: serde_json::to_value(self.endpoint().addr())?, token, name: self.store.device_name()? };
+        let addr = compact_addr(self.endpoint().addr());
+        let ticket = Ticket { addr: serde_json::to_value(addr)?, token, name: self.store.device_name()? };
         let json = serde_json::to_vec(&ticket)?;
-        Ok(format!("{TICKET_PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)))
+        Ok(Invite {
+            ticket: format!("{TICKET_PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)),
+            expires_at: crate::db::now_ms() + INVITE_TTL.as_millis() as i64,
+        })
     }
 
     /// Join the device that created `ticket`. Returns its name. Syncs once right away.
@@ -247,6 +250,9 @@ impl Node {
             let _: SyncResponse = request(&conn, &SyncRequest::Poke).await?;
             self.store.set_poked_seq(node_id, seq)?;
         }
+        if let Some(path) = path_to(self.endpoint(), conn.remote_id()).await {
+            self.store.set_peer_path(node_id, path)?;
+        }
         conn.close(0u32.into(), b"done");
         Ok(changed)
     }
@@ -300,6 +306,54 @@ impl Node {
             }
         })
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Invite {
+    pub ticket: String,
+    /// ms since epoch.
+    pub expires_at: i64,
+}
+
+/// Keep tickets short enough for a comfortable QR code: the relay URL plus a handful
+/// of addresses another device could plausibly reach (no link-local IPv6).
+fn compact_addr(addr: EndpointAddr) -> EndpointAddr {
+    use iroh::TransportAddr;
+    let mut ips = 0;
+    let addrs = addr.addrs.into_iter().filter(|a| match a {
+        TransportAddr::Relay(_) => true,
+        TransportAddr::Ip(sa) => {
+            let keep = match sa.ip() {
+                std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+                std::net::IpAddr::V4(_) => true,
+            };
+            ips += keep as usize;
+            keep && ips <= 4
+        }
+        _ => false,
+    });
+    EndpointAddr::from_parts(addr.id, addrs)
+}
+
+/// How a connection to `id` is currently carried: "relay", "lan" (private/loopback
+/// address) or "direct" (public address, e.g. hole-punched).
+async fn path_to(endpoint: &Endpoint, id: EndpointId) -> Option<&'static str> {
+    use iroh::{endpoint::TransportAddrUsage, TransportAddr};
+    let info = endpoint.remote_info(id).await?;
+    let active: Vec<_> =
+        info.addrs().filter(|a| matches!(a.usage(), TransportAddrUsage::Active)).map(|a| a.addr().clone()).collect();
+    let ip = active.iter().find_map(|a| match a {
+        TransportAddr::Ip(sa) => Some(sa.ip()),
+        _ => None,
+    });
+    Some(match ip {
+        Some(std::net::IpAddr::V4(v4)) if v4.is_private() || v4.is_loopback() || v4.is_link_local() => "lan",
+        Some(std::net::IpAddr::V6(v6)) if v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00 => "lan",
+        Some(std::net::IpAddr::V6(v6)) if (v6.segments()[0] & 0xffc0) == 0xfe80 => "lan",
+        Some(_) => "direct",
+        None if active.iter().any(|a| a.is_relay()) => "relay",
+        None => return None,
+    })
 }
 
 fn parse_ticket(s: &str) -> anyhow::Result<Ticket> {

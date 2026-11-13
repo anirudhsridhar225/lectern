@@ -88,7 +88,7 @@ impl Device {
     }
 
     async fn pair_with(&self, other: &Device) -> String {
-        let ticket = other.node.create_invite().unwrap();
+        let ticket = other.node.create_invite().unwrap().ticket;
         self.node.pair(&ticket).await.unwrap()
     }
 
@@ -142,6 +142,17 @@ async fn three_devices(mode: &Mode) {
     };
     assert_eq!(names(&a), ["B", "C"]);
     assert_eq!(names(&c), ["A", "B"]);
+
+    // Each device records how it reached its peers (shown as LAN / Direct / Relayed).
+    let expected = match mode {
+        Mode::Relay(_) => "relay",
+        _ => "lan",
+    };
+    for d in [&a, &b, &c] {
+        for p in d.node.store().peers(&d.node.id()).unwrap() {
+            assert_eq!(p.path, expected, "{} → {}", d.node.id(), p.name);
+        }
+    }
 
     // Add / edit, relayed A → B → C.
     add_feed(&a, "f1", "Feed one", 10);
@@ -226,7 +237,7 @@ async fn lan_tickets_are_single_use_and_strangers_are_refused() {
     let a = Device::new("A", &Mode::Lan).await;
     let b = Device::new("B", &Mode::Lan).await;
     let c = Device::new("C", &Mode::Lan).await;
-    let ticket = a.node.create_invite().unwrap();
+    let ticket = a.node.create_invite().unwrap().ticket;
     b.node.pair(&ticket).await.unwrap();
     let err = c.node.pair(&ticket).await.unwrap_err();
     assert!(format!("{err:#}").contains("already used"), "{err:#}");
@@ -462,4 +473,32 @@ async fn lan_blob_download_policy() {
     for d in [&a, &b] {
         d.node.shutdown().await;
     }
+}
+
+#[test]
+fn tickets_keep_the_relay_and_a_few_reachable_addresses() {
+    use iroh::{EndpointAddr, SecretKey, TransportAddr};
+    let id = SecretKey::generate().public();
+    let relay: iroh::RelayUrl = "https://relay.example.com".parse().unwrap();
+    let mut addrs = vec![TransportAddr::Relay(relay.clone()), TransportAddr::Ip("[fe80::1]:5000".parse().unwrap())];
+    for i in 1..=8 {
+        addrs.push(TransportAddr::Ip(format!("192.168.1.{i}:5000").parse().unwrap()));
+    }
+    let compact = super::compact_addr(EndpointAddr::from_parts(id, addrs));
+    assert!(compact.relay_urls().any(|r| *r == relay));
+    assert_eq!(compact.ip_addrs().count(), 4);
+    assert!(compact.ip_addrs().all(|a| !a.ip().to_string().starts_with("fe80")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_invite_has_an_expiry_and_renders_as_qr() {
+    let a = Device::new("A", &Mode::Lan).await;
+    let invite = a.node.create_invite().unwrap();
+    let now = crate::db::now_ms();
+    assert!(invite.expires_at > now + 9 * 60_000 && invite.expires_at <= now + 10 * 60_000);
+    assert!(invite.ticket.len() < 600, "ticket too long for a comfortable QR: {}", invite.ticket.len());
+    let svg = super::commands::qr_svg(&invite.ticket).unwrap();
+    assert!(svg.starts_with("<?xml") || svg.starts_with("<svg"), "{}", &svg[..40]);
+    assert!(svg.contains("currentColor"));
+    a.node.shutdown().await;
 }

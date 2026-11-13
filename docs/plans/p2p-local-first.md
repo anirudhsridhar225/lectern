@@ -172,6 +172,15 @@ category settings before `apply`, as defence in depth.
 | 3 | UI (Devices, QR pairing, sync categories, per-item "Keep on this device only", download policy), remove accounts from client, `lectern-node` headless peer | desktop ↔ Android on the same Wi-Fi, then on different networks via relay; manual checklist |
 | 4 | Contacts, send-a-book, shared shelves | 3 identities: share, accept, revoke |
 
+Phase 3 ships as separate PRs into `p2p`:
+- **3a:** Devices and What-syncs settings, pairing by QR or code, per-peer path badge
+  (LAN / direct / relayed), and per-item "Keep on this device only" and "Remove download".
+  Gate: `scripts/e2e/devices-ui.mjs` (real UI, fake core) plus the Rust multi-node tests.
+- **3b:** mobile QR scanning, and the Android Keystore for the device key.
+- **3c:** the `lectern-node` headless peer.
+- **3d:** remove accounts from the client, plus the desktop ↔ Android checklist on real
+  devices (needs the user's phone and network).
+
 Server crate deletion is its own PR after phase 3.
 
 **Branching (decided 2026-11-13):** `main` stays untouched until every phase is done.

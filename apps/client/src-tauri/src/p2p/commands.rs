@@ -73,9 +73,29 @@ pub async fn p2p_status(state: State<'_, AppState>) -> Result<DevicesStatus> {
     })
 }
 
+#[derive(Serialize)]
+pub struct InviteView {
+    ticket: String,
+    expires_at: i64,
+    /// The ticket as a QR code (SVG markup, currentColor on transparent).
+    qr_svg: String,
+}
+
 #[tauri::command]
-pub async fn p2p_create_invite(app: AppHandle) -> Result<String> {
-    Ok(ensure_node(&app).await?.create_invite()?)
+pub async fn p2p_create_invite(app: AppHandle) -> Result<InviteView> {
+    let invite = ensure_node(&app).await?.create_invite()?;
+    Ok(InviteView { qr_svg: qr_svg(&invite.ticket)?, ticket: invite.ticket, expires_at: invite.expires_at })
+}
+
+pub(super) fn qr_svg(text: &str) -> anyhow::Result<String> {
+    use qrcode::{render::svg, EcLevel, QrCode};
+    let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L)?;
+    Ok(code
+        .render::<svg::Color>()
+        .quiet_zone(true)
+        .dark_color(svg::Color("currentColor"))
+        .light_color(svg::Color("transparent"))
+        .build())
 }
 
 #[tauri::command]

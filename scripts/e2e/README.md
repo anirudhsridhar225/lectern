@@ -15,5 +15,11 @@ mise run test:browser       # or: node scripts/e2e/hosted-pages.mjs && node scri
 - `hosted-pages.mjs`: sign-up + email confirmation (via Mailpit), app sign-in
   redirect, consent / switch account / cancel, wrong password, forgot + reset,
   account deletion, phone-width layout.
+- `devices-ui.mjs`: the client's Devices / What syncs settings and per-book sync
+  actions, against the built frontend with a fake Rust core that checks every
+  command and argument. Pairing, the paired-device list (path badges), rename, bad
+  and good pairing codes, network modes, categories, default scope, download
+  policy, removing a device, "Keep on this device only", phone width. Needs only
+  `pnpm -C apps/client build`; no server.
 - `passkeys.mjs`: add a passkey with a virtual authenticator, sign the app in
   with only the passkey, remove it.

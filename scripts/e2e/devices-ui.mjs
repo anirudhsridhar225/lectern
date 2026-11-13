@@ -1,0 +1,270 @@
+// Devices + selective-sync UI (P2P phase 3a) in headless Chromium.
+//
+// Serves the built client (apps/client/dist) and replaces the Tauri bridge with an
+// in-memory backend that records every command. The flows are driven through the real
+// UI; each check asserts both what the user sees and the exact command + arguments the
+// Rust core would receive. The P2P behaviour behind those commands has its own
+// multi-node tests (apps/client/src-tauri/src/p2p/tests.rs).
+//
+//   pnpm -C apps/client build && node scripts/e2e/devices-ui.mjs
+//
+// Screenshots go to $LECTERN_E2E_SHOTS (default: a temp dir, printed at the end).
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, extname, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const dist = join(root, "apps/client/dist");
+if (!existsSync(join(dist, "index.html"))) throw new Error("build the client first: pnpm -C apps/client build");
+const shots = process.env.LECTERN_E2E_SHOTS ?? mkdtempSync(join(tmpdir(), "lectern-devices-ui-"));
+mkdirSync(shots, { recursive: true });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failures = 0;
+const check = (ok, msg) => { console.log(`${ok ? "PASS" : "FAIL"}  ${msg}`); if (!ok) failures++; };
+
+// --- Static server for the built app ---------------------------------------------
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png" };
+const http = createServer((req, res) => {
+  const path = new URL(req.url, "http://x").pathname;
+  let file = join(dist, path === "/" ? "index.html" : path);
+  if (!file.startsWith(dist) || !existsSync(file)) file = join(dist, "index.html");
+  res.setHeader("content-type", types[extname(file)] ?? "application/octet-stream");
+  res.end(readFileSync(file));
+});
+await new Promise((r) => http.listen(0, "127.0.0.1", r));
+const APP = `http://127.0.0.1:${http.address().port}/`;
+
+// --- Fake Rust core, injected before the app loads -----------------------------------
+// Mirrors the command signatures in src-tauri (argument names are Tauri's camelCase).
+const FAKE_CORE = String.raw`(() => {
+  const BOOK = "a".repeat(64);
+  const s = {
+    name: "Test laptop", nodeId: "n-self",
+    net: { lan: true, internet: { mode: "public" } },
+    peers: [],
+    categories: [["feed", true], ["article_state", true], ["book", true], ["book_progress", true]],
+    default_scope: "synced", download_policy: "auto",
+    books: [{ id: BOOK, kind: "epub", title: "A Field Guide", author: "Ada", file_name: "guide.epub", size: 1000,
+              added_at: 1, cover: "", progress: 0.4, location: "", last_opened: 2, local: true, scope: "synced" }],
+  };
+  const calls = []; window.__calls = calls; window.__core = s;
+  // A second device joins while the pairing code is showing.
+  window.__joinFromOtherDevice = () => s.peers.push(
+    { node_id: "n-phone", name: "Pixel 9", added_at: Date.now(), last_seen: Date.now(), last_error: "", path: "lan" });
+  const fail = (m) => { throw m; };
+  const status = () => ({ node_id: s.nodeId, name: s.name, net: s.net, peers: s.peers });
+  const handlers = {
+    secret_store_status: () => ({ available: true, detail: "", os: "linux" }),
+    list_feeds: () => [], feed_counts: () => ({ all_unread: 0, starred: 0 }), list_articles: () => [],
+    refresh_feeds: () => ({ updated: 0, new_articles: 0, errors: [] }),
+    list_books: () => s.books,
+    get_account: () => ({ server_url: "", signed_in: false, user: null, last_sync: 0, last_error: null }),
+    p2p_status: status,
+    p2p_create_invite: () => ({
+      ticket: "lectern1:eyJhZGRyIjp7fSwidG9rZW4iOiJ0In0", expires_at: Date.now() + 600000,
+      qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" data-test="qr"><rect x="1" y="1" width="7" height="7" fill="currentColor"/></svg>',
+    }),
+    p2p_pair: ({ ticket }) => {
+      if (!ticket.startsWith("lectern1:")) fail("Not a Lectern pairing ticket");
+      s.peers.push({ node_id: "n-desk", name: "Desktop", added_at: Date.now(), last_seen: Date.now(), last_error: "", path: "relay" });
+      return "Desktop";
+    },
+    p2p_sync_now: () => (s.peers.length ? { pulled: 0, peers_ok: s.peers.length, peers_failed: 0, downloaded: 0 } : null),
+    p2p_revoke: ({ nodeId }) => { s.peers = s.peers.filter((p) => p.node_id !== nodeId); },
+    p2p_set_device_name: ({ name }) => { s.name = name; },
+    p2p_set_net: ({ net }) => {
+      const m = net?.internet?.mode;
+      if (typeof net?.lan !== "boolean" || !["public", "custom", "off"].includes(m)) fail("bad NetConfig");
+      if (m === "custom" && !/^https?:\/\//.test(net.internet.url)) fail("invalid relay URL");
+      s.net = net;
+    },
+    get_sync_settings: () => ({ categories: s.categories, default_scope: s.default_scope, download_policy: s.download_policy }),
+    set_sync_category: ({ kind, enabled }) => { s.categories = s.categories.map(([k, v]) => [k, k === kind ? enabled : v]); },
+    set_default_scope: ({ scope }) => { s.default_scope = scope; },
+    set_download_policy: ({ policy }) => { s.download_policy = policy; },
+    set_scope: ({ kind, id, scope }) => { if (kind === "book") s.books = s.books.map((b) => (b.id === id ? { ...b, scope } : b)); },
+    remove_download: ({ id }) => { s.books = s.books.map((b) => (b.id === id ? { ...b, local: false } : b)); },
+  };
+  let cb = 0;
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
+    transformCallback: (f, once) => { const id = ++cb; window["_" + id] = (...a) => { if (once) delete window["_" + id]; return f?.(...a); }; return id; },
+    unregisterCallback: (id) => delete window["_" + id],
+    convertFileSrc: (p) => p,
+    invoke: async (cmd, args = {}) => {
+      if (cmd.startsWith("plugin:")) return cmd.endsWith("|listen") ? ++cb : null;
+      calls.push({ cmd, args: JSON.parse(JSON.stringify(args)) });
+      const h = handlers[cmd];
+      if (!h) return null;
+      // Real IPC serializes: hand back a fresh copy, never the core's own objects.
+      const out = h(args);
+      return out === undefined ? null : JSON.parse(JSON.stringify(out));
+    },
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+})();`;
+
+// --- Chromium + CDP ------------------------------------------------------------------
+const port = 9336;
+const chrome = spawn("chromium", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "dv-"))}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+let targets;
+for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); break; } catch { await sleep(200); } }
+const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
+await new Promise((r) => (ws.onopen = r));
+let id = 0; const pending = new Map(); const errors = [];
+ws.onmessage = (m) => {
+  const msg = JSON.parse(m.data);
+  if (msg.id && pending.has(msg.id)) { const { res, rej } = pending.get(msg.id); pending.delete(msg.id); msg.error ? rej(new Error(msg.error.message)) : res(msg.result); }
+  else if (msg.method === "Runtime.exceptionThrown") errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text);
+};
+const cdp = (method, params = {}) => new Promise((res, rej) => { const i = ++id; pending.set(i, { res, rej }); ws.send(JSON.stringify({ id: i, method, params })); });
+const evaluate = async (expr) => {
+  const r = await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  return r.result.value;
+};
+const J = JSON.stringify;
+const text = () => evaluate("document.body.innerText");
+// Wait until `pred` (a JS expression) is truthy; fail the check instead of hanging.
+const until = async (pred, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (await evaluate(`!!(${pred})`)) return true; await sleep(50); }
+  return false;
+};
+// innerText follows CSS (headings are text-transform: uppercase), so compare case-insensitively.
+const hasText = (t) => `document.body.innerText.toLowerCase().includes(${J(t.toLowerCase())})`;
+// Click the first visible button whose text contains `label` (optionally inside `scope`).
+const clickButton = (label, scope = "body") => evaluate(`(() => {
+  const b = [...document.querySelectorAll(${J(scope)} + " button")].find((b) => b.offsetParent !== null && b.innerText.trim().includes(${J(label)}));
+  if (!b) throw new Error("no button " + ${J(label)});
+  b.click();
+})()`);
+const type = (sel, value) => evaluate(`(() => {
+  const el = document.querySelector(${J(sel)});
+  el.value = ${J(value)}; el.dispatchEvent(new Event("input", { bubbles: true }));
+})()`);
+const lastCall = (cmd) => evaluate(`JSON.stringify(window.__calls.filter((c) => c.cmd === ${J(cmd)}).at(-1)?.args ?? null)`).then(JSON.parse);
+const same = (a, b) => J(a) === J(b);
+const shot = async (name) => {
+  const { data } = await cdp("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+  writeFileSync(join(shots, `${name}.png`), Buffer.from(data, "base64"));
+};
+const viewport = (width, height, mobile = false) =>
+  cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+
+await cdp("Page.enable");
+await cdp("Runtime.enable");
+await cdp("Page.addScriptToEvaluateOnNewDocument", { source: FAKE_CORE });
+await viewport(1280, 900);
+await cdp("Page.navigate", { url: APP });
+check(await until("document.querySelector('.app')", 10000), "app loads with the fake core");
+
+// --- Settings → Devices --------------------------------------------------------------
+await clickButton("Settings", "aside");
+check(await until(hasText("Devices")), "Settings shows a Devices section");
+check(await until(hasText("Not paired with anything yet")), "unpaired device says so");
+check(await until(hasText("What syncs from this device")), "Settings shows What syncs");
+check(await evaluate(hasText("Sync server") + " && !" + hasText("Account & sync")), "server section is labelled Sync server");
+await shot("01-settings-unpaired");
+
+// Pair a device: QR + code + countdown, then the other device joins.
+await clickButton("Pair a device");
+check(await until("document.querySelector('.qr svg[data-test=qr]')"), "pairing dialog shows the QR code");
+check(await until(hasText("lectern1:")), "pairing dialog shows the code as text");
+check(await until("/expires in [0-9]+:[0-9]{2}/.test(document.body.innerText)"), "pairing code shows a countdown");
+await shot("02-pair-dialog");
+await evaluate("window.__joinFromOtherDevice()");
+check(await until("!document.querySelector('.qr')", 6000), "dialog closes when the other device joins");
+check(await until(hasText("Paired with Pixel 9")), "toast names the device that joined");
+check(await until(hasText("Same network")), "peer shows its path (LAN)");
+check(await until(hasText("Syncs directly with 1 other device")), "summary counts paired devices");
+
+// Rename this device.
+await clickButton("Rename");
+await type("form.rename input", "Work laptop");
+await clickButton("Save", "form.rename");
+check(same(await lastCall("p2p_set_device_name"), { name: "Work laptop" }), "rename sends p2p_set_device_name {name}");
+check(await until(hasText("Work laptop")), "new name shows");
+
+// Enter a pairing code: bad code shows the core's error, good one pairs.
+await clickButton("Enter a pairing code");
+await until("document.querySelector('#join-form textarea')");
+await type("#join-form textarea", "not a ticket");
+await evaluate("document.querySelector('button[form=join-form]').click()");
+check(await until(hasText("Not a Lectern pairing ticket")), "bad pairing code shows the error inline");
+await type("#join-form textarea", "lectern1:abc");
+await evaluate("document.querySelector('button[form=join-form]').click()");
+check(same(await lastCall("p2p_pair"), { ticket: "lectern1:abc" }), "pair sends p2p_pair {ticket}");
+check(await until(hasText("Via relay")), "second peer shows Via relay");
+
+// Network settings.
+await clickButton("Off", ".net");
+check(same(await lastCall("p2p_set_net"), { net: { lan: true, internet: { mode: "off" } } }), "Internet Off sends LAN-only NetConfig");
+check(await until(hasText("devices only sync on the same network")), "Off explains LAN-only");
+await clickButton("Own relay", ".net");
+await until("document.querySelector('.relay input')");
+await type(".relay input", "https://relay.example.com");
+await clickButton("Use this relay");
+check(same(await lastCall("p2p_set_net"), { net: { lan: true, internet: { mode: "custom", url: "https://relay.example.com" } } }), "own relay sends custom NetConfig");
+check(await until(hasText("relay.example.com")), "own relay URL shows");
+await evaluate("document.querySelector('.net [role=switch]').click()");
+check(same(await lastCall("p2p_set_net"), { net: { lan: false, internet: { mode: "custom", url: "https://relay.example.com" } } }), "LAN switch sends lan:false");
+check(await until("document.querySelector('.net [role=switch]').getAttribute('aria-checked') === 'false'"), "LAN switch shows off");
+
+// What syncs.
+await evaluate(`document.querySelector('[role=switch][aria-label="Reading progress"]').click()`);
+check(same(await lastCall("set_sync_category"), { kind: "book_progress", enabled: false }), "category switch sends set_sync_category");
+check(await until(`document.querySelector('[role=switch][aria-label="Reading progress"]').getAttribute('aria-checked') === 'false'`), "category switch shows off");
+await clickButton("This device only");
+check(same(await lastCall("set_default_scope"), { scope: "local" }), "default scope sends set_default_scope");
+await clickButton("Never");
+check(same(await lastCall("set_download_policy"), { policy: "never" }), "download policy sends set_download_policy");
+check(await until(hasText("never the files")), "policy hint updates");
+await shot("03-settings-paired");
+
+// Remove a device (with confirmation).
+await evaluate(`[...document.querySelectorAll('.peers .row')].find((r) => r.innerText.includes('Pixel 9')).querySelector('button').click()`);
+check(await until(hasText("Remove Pixel 9?")), "removing asks for confirmation");
+await clickButton("Remove device");
+check(same(await lastCall("p2p_revoke"), { nodeId: "n-phone" }), "remove sends p2p_revoke {nodeId}");
+check(await until("!" + hasText("Pixel 9")), "removed device disappears");
+
+// --- Library: per-book actions ------------------------------------------------------
+await clickButton("Library", "aside");
+check(await until("document.querySelector('.card')"), "library shows the book");
+const openMenu = () => evaluate(`(() => {
+  const c = document.querySelector('.card'); const r = c.getBoundingClientRect();
+  c.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.x + 20, clientY: r.y + 20 }));
+})()`);
+await openMenu();
+check(await until(hasText("Keep on this device only")), "book menu offers Keep on this device only");
+check(await evaluate(hasText("Remove download")), "book menu offers Remove download");
+await shot("04-book-menu");
+await clickButton("Keep on this device only", "[role=menu]");
+check(await until(hasText("on this device only?")), "keeping local explains the freeze");
+await clickButton("Keep on this device", "[role=dialog]").catch(() => evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Keep on this device').click()`));
+check(same(await lastCall("set_scope"), { kind: "book", id: "a".repeat(64), scope: "local" }), "sends set_scope {kind:book, scope:local}");
+check(await until(`document.querySelector('.card [title="Kept on this device only"]')`), "cover shows the this-device-only badge");
+await openMenu();
+check(await until(hasText("Sync to my devices")), "local book offers Sync to my devices");
+check(!(await evaluate(hasText("Remove download"))), "local book can't remove its only copy");
+await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+
+// --- Phone width ------------------------------------------------------------------------
+await viewport(390, 844, true);
+// The tab bar replaces the sidebar once the layout reacts to the new width.
+check(await until("document.querySelector('nav.tabbar')"), "phone layout shows the tab bar");
+await evaluate(`[...document.querySelectorAll('nav.tabbar button')].find((b) => b.innerText.includes('Settings')).click()`);
+check(await until(hasText("Pair a device")), "settings reachable on a phone");
+check(await evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "no horizontal scroll at 390px");
+await shot("05-phone-settings");
+
+check(errors.length === 0, `no uncaught page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
+
+console.log(`\nScreenshots: ${shots}`);
+ws.close(); chrome.kill(); http.close();
+if (failures) { console.log(`${failures} check(s) failed`); process.exit(1); }

@@ -10,6 +10,8 @@
   import Icon from "../common/Icon.svelte";
   import type { PressPoint } from "./longpress";
   import { displayTitle, type MenuItem } from "./util";
+  import { confirmDialog } from "../../lib/ui.svelte";
+  import { errMsg } from "../../lib/util";
 
   type Filter = "all" | "epub" | "pdf";
   type Sort = "opened" | "added" | "title";
@@ -236,10 +238,57 @@
               editing = { book: b, title: displayTitle(b), author: b.author };
             },
           },
+          ...syncItems(menu.book),
           { label: "Delete", icon: "trash", danger: true, action: () => (deleting = menu!.book) },
         ]
       : [],
   );
+
+  // ---------- selective sync ----------
+  function syncItems(b: Book): MenuItem[] {
+    const items: MenuItem[] =
+      b.scope === "local"
+        ? [{ label: "Sync to my devices", icon: "cloud", action: () => setScope(b, "synced") }]
+        : [{ label: "Keep on this device only", icon: "device", action: () => keepLocal(b) }];
+    if (b.local && b.scope === "synced") items.push({ label: "Remove download", icon: "cloud-off", action: () => removeDownload(b) });
+    return items;
+  }
+
+  async function keepLocal(b: Book) {
+    const ok = await confirmDialog({
+      title: `Keep “${displayTitle(b)}” on this device only?`,
+      message:
+        "It stops syncing from now on, along with your reading progress. Copies already on your other devices stay there but won't get updates.",
+      confirmLabel: "Keep on this device",
+    });
+    if (ok) await setScope(b, "local");
+  }
+
+  async function setScope(b: Book, scope: Book["scope"]) {
+    try {
+      await api.setScope("book", b.id, scope);
+      showToast(scope === "local" ? "Kept on this device only" : "Syncing to your devices");
+      await load();
+    } catch (e) {
+      showToast(`Couldn't change that: ${errMsg(e)}`, true);
+    }
+  }
+
+  async function removeDownload(b: Book) {
+    const ok = await confirmDialog({
+      title: "Remove the download?",
+      message: `“${displayTitle(b)}” stays in your library with your progress, and downloads again when you open it.`,
+      confirmLabel: "Remove download",
+    });
+    if (!ok) return;
+    try {
+      await api.removeDownload(b.id);
+      showToast("Download removed");
+      await load();
+    } catch (e) {
+      showToast(errMsg(e), true);
+    }
+  }
 
   async function saveEdit(e?: SubmitEvent) {
     e?.preventDefault();

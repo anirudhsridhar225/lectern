@@ -50,6 +50,8 @@ trap cleanup EXIT
 # throwaway data dir, so it never tests (or disturbs) a dev server on :8787.
 e2e() {
   command -v chromium >/dev/null || { echo "chromium not on PATH"; return 1; }
+  # Client UI against a fake core: needs only the frontend build (stage above).
+  timeout 120 node scripts/e2e/devices-ui.mjs || return 1
   local server=crates/server/Cargo.toml
   cargo build -q --locked --manifest-path $server || return 1
   local port url bin

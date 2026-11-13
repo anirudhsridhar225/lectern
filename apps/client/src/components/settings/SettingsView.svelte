@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "../common/Icon.svelte";
+  import DevicesSection from "./DevicesSection.svelte";
+  import SyncSection from "./SyncSection.svelte";
   import type { IconName } from "../common/icons";
   import { api, onAuthChanged, type AccountInfo, type SessionInfo } from "../../lib/api";
   import { nav, applyTheme, type Theme } from "../../lib/nav.svelte";
@@ -163,8 +165,12 @@
       </div>
     </section>
 
+    <DevicesSection />
+
+    <SyncSection />
+
     <section>
-      <h2>Account &amp; sync</h2>
+      <h2>Sync server</h2>
       <div class="card">
         {#if acct && signedIn}
           <div class="row">
@@ -184,7 +190,7 @@
             <button class="btn" type="button" onclick={signOut}>Sign out</button>
           </div>
         {:else}
-          <p class="hint">Sign in to a Lectern server to keep feeds, read state, books and reading progress in sync across your devices.</p>
+          <p class="hint">Optional. Paired devices already sync with each other directly; a Lectern server adds an always-on copy.</p>
           <form class="form" onsubmit={signIn}>
             <label class="field">
               <span>Server URL</span>
@@ -211,7 +217,7 @@
             <Icon name={acct.last_error ? "alert" : signedIn ? "cloud" : "info"} size={16} />
             <div>
               {#if !signedIn}
-                Sync is off. Everything stays on this device.
+                Not using a sync server.
               {:else if acct.last_sync}
                 <span title={fullDate(acct.last_sync)}>Last synced {timeAgo(acct.last_sync, now)}</span>
               {:else}
@@ -226,7 +232,7 @@
 
     {#if signedIn && sessions}
       <section>
-        <h2>Devices</h2>
+        <h2>Signed-in devices</h2>
         <div class="card devices">
           {#each sessions as s (s.id)}
             <div class="row">
@@ -263,7 +269,7 @@
         <span class="logo"><Icon name="book" size={20} stroke={2} /></span>
         <div>
           <strong>Lectern</strong> <span class="ver">0.1.0</span>
-          <p>A calm place to read — your feeds, books and papers in one app. Everything is stored on your device and works offline; sync is optional and goes only to the server you choose.</p>
+          <p>A calm place to read — your feeds, books and papers in one app. Everything is stored on your device and works offline. Your devices sync directly with each other; nothing goes to a server unless you add one.</p>
         </div>
       </div>
     </section>
@@ -274,13 +280,20 @@
   .settings { height: 100%; }
   .wrap { max-width: 640px; margin: 0 auto; padding: 32px 24px calc(48px + var(--safe-bottom)); }
   h1 { margin: 0 0 24px; font-size: 28px; font-weight: 750; letter-spacing: -.025em; }
-  section { margin-bottom: 28px; }
-  h2 { margin: 0 0 8px 4px; font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-faint); }
-  .card { background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-l); padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .text { display: flex; flex-direction: column; gap: 2px; }
-  .text span, .hint { color: var(--fg-muted); font-size: 13.5px; }
-  .hint { margin: 0; line-height: 1.5; }
+  /* Shared with the section components rendered inside (DevicesSection, SyncSection). */
+  .wrap :global {
+    section { margin-bottom: 28px; }
+    h2 { margin: 0 0 8px 4px; font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-faint); }
+    .card { background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-l); padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .text { display: flex; flex-direction: column; gap: 2px; }
+    .text span, .hint { color: var(--fg-muted); font-size: 13.5px; }
+    .hint { margin: 0; line-height: 1.5; }
+    .tag { font-size: 11px; font-weight: 650; color: var(--accent); background: var(--accent-soft); padding: 2px 6px; border-radius: 999px; margin-left: 4px; }
+    .btn.small { padding: 4px 10px; font-size: 13px; }
+    .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+    .err { margin-top: 4px; color: var(--accent); user-select: text; word-break: break-word; }
+  }
   .themes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .theme {
     display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 6px 10px; border-radius: var(--radius-m);
@@ -301,15 +314,11 @@
   .avatar { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
   .devices { gap: 0; padding-top: 6px; padding-bottom: 10px; }
   .devices .row { padding: 10px 0; border-bottom: 1px solid var(--border); }
-  .tag { font-size: 11px; font-weight: 650; color: var(--accent); background: var(--accent-soft); padding: 2px 6px; border-radius: 999px; margin-left: 4px; }
-  .btn.small { padding: 4px 10px; font-size: 13px; }
   .link { align-self: flex-start; margin-top: 12px; font-size: 13.5px; color: var(--fg-muted); text-decoration: underline; }
   .link.danger { color: var(--accent); }
-  .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
   .status { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-m); background: var(--bg-sunken); font-size: 13.5px; color: var(--fg-muted); }
   .status :global(.icon) { margin-top: 1px; }
   .status.bad :global(.icon) { color: var(--accent); }
-  .err { margin-top: 4px; color: var(--accent); user-select: text; word-break: break-word; }
   .about { flex-direction: row; align-items: flex-start; }
   .logo { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 11px; background: var(--accent); color: var(--accent-fg); }
   .ver { color: var(--fg-faint); font-size: 13px; }
@@ -318,6 +327,6 @@
     .wrap { padding: 16px 16px calc(32px + var(--safe-bottom)); }
     h1 { display: none; }
     .themes { grid-template-columns: repeat(2, 1fr); }
-    .buttons > :global(.btn) { flex: 1; }
+    .wrap :global(.buttons > .btn) { flex: 1; }
   }
 </style>

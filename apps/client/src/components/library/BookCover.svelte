@@ -30,7 +30,9 @@
     </div>
   {/if}
   <span class="spine" aria-hidden="true"></span>
-  {#if showCloud && !book.local}
+  {#if showCloud && book.scope === "local"}
+    <span class="cloud" title="Kept on this device only"><Icon name="device" size={14} stroke={2} /></span>
+  {:else if showCloud && !book.local}
     <span class="cloud" title="Not downloaded on this device"><Icon name="cloud-download" size={14} stroke={2} /></span>
   {/if}
 </div>
