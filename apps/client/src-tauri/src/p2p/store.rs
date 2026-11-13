@@ -1,0 +1,255 @@
+//! Database side of P2P sync: serving the changelog, applying pulled records, the
+//! peer list, and per-peer state. All of it goes through the app's one SQLite connection.
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use lectern_proto::*;
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::{
+    db::{meta_get, meta_set, now_ms},
+    scope,
+    secrets::{Secret, SecretStore},
+    sync::{apply, query_records, shareable},
+};
+
+/// Most records one pull returns, whatever the requester asks for.
+const MAX_PAGE: u32 = 1000;
+
+pub struct Store {
+    db: Arc<Mutex<Connection>>,
+    books_dir: PathBuf,
+    device_id: String,
+    secrets: Arc<dyn SecretStore>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PeerInfo {
+    pub node_id: String,
+    pub name: String,
+    pub added_at: i64,
+    /// Last successful sync with this peer (ms), 0 if never.
+    pub last_seen: i64,
+    pub last_error: String,
+}
+
+pub struct Page {
+    pub records: Vec<Record>,
+    pub cursor: i64,
+    pub more: bool,
+}
+
+fn id_column(kind: &str) -> &'static str {
+    match kind {
+        KIND_FEED => "f.id",
+        KIND_ARTICLE_STATE => "s.id",
+        KIND_PEER => "p.node_id",
+        _ => "b.id",
+    }
+}
+
+impl Store {
+    pub fn new(
+        db: Arc<Mutex<Connection>>,
+        books_dir: PathBuf,
+        device_id: String,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Self {
+        Self { db, books_dir, device_id, secrets }
+    }
+
+    pub fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// This device's iroh secret key (its identity), created on first use and kept in the
+    /// OS secret store (see `secrets`). Fails, rather than minting a new identity, if the
+    /// store can't be reached.
+    pub fn secret_key(&self) -> anyhow::Result<iroh::SecretKey> {
+        let db = self.db();
+        if let Some(hex_key) = self.secrets.get(&db, Secret::P2pKey)? {
+            let bytes: [u8; 32] = hex::decode(hex_key)?.try_into().map_err(|_| anyhow::anyhow!("bad p2p key"))?;
+            return Ok(iroh::SecretKey::from_bytes(&bytes));
+        }
+        let key = iroh::SecretKey::generate();
+        self.secrets.set(&db, Secret::P2pKey, &hex::encode(key.to_bytes()))?;
+        Ok(key)
+    }
+
+    pub fn device_name(&self) -> anyhow::Result<String> {
+        let name = meta_get(&self.db(), "device_name")?;
+        Ok(name.filter(|n| !n.trim().is_empty()).unwrap_or_else(default_device_name))
+    }
+
+    pub fn set_device_name(&self, name: &str) -> anyhow::Result<()> {
+        meta_set(&self.db(), "device_name", name.trim())?;
+        Ok(())
+    }
+
+    pub fn enabled_kinds(&self) -> anyhow::Result<Vec<String>> {
+        Ok(scope::enabled_kinds(&self.db())?)
+    }
+
+    /// Records changed here after `since`, limited to kinds both sides sync and to items
+    /// that may leave this device. Skipped entries still advance the cursor.
+    pub fn serve_pull(&self, since: i64, kinds: &[String], limit: u32) -> anyhow::Result<Page> {
+        let db = self.db();
+        let mine = scope::enabled_kinds(&db)?;
+        let wanted = |k: &str| mine.iter().any(|m| m == k) && kinds.iter().any(|w| w == k);
+        let limit = limit.clamp(1, MAX_PAGE);
+        let entries: Vec<(i64, String, String)> = {
+            let mut stmt =
+                db.prepare_cached("SELECT seq, kind, id FROM changelog WHERE seq > ?1 ORDER BY seq LIMIT ?2")?;
+            let rows = stmt.query_map(params![since, limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut records = vec![];
+        for (_, kind, id) in &entries {
+            if wanted(kind) {
+                let filter = format!("{}=?1 AND {}", id_column(kind), shareable(kind));
+                records.extend(query_records(&db, kind, &filter, [id])?);
+            }
+        }
+        Ok(Page { cursor: entries.last().map_or(since, |e| e.0), more: entries.len() == limit as usize, records })
+    }
+
+    /// Apply one pulled page and store the new cursor, atomically. Returns how many
+    /// records changed local state.
+    pub fn apply_page(&self, peer: &str, page: &Page) -> anyhow::Result<usize> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let mut changed = 0;
+        for r in &page.records {
+            if apply(&tx, &self.books_dir, r)? {
+                changed += 1;
+            }
+        }
+        tx.execute(
+            "INSERT INTO peer_state(node_id, cursor) VALUES(?1, ?2)
+             ON CONFLICT(node_id) DO UPDATE SET cursor=?2",
+            params![peer, page.cursor],
+        )?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub fn cursor(&self, peer: &str) -> anyhow::Result<i64> {
+        let c =
+            self.db().query_row("SELECT cursor FROM peer_state WHERE node_id=?1", [peer], |r| r.get(0)).optional()?;
+        Ok(c.unwrap_or(0))
+    }
+
+    pub fn max_seq(&self) -> anyhow::Result<i64> {
+        Ok(self.db().query_row("SELECT COALESCE(MAX(seq), 0) FROM changelog", [], |r| r.get(0))?)
+    }
+
+    pub fn poked_seq(&self, peer: &str) -> anyhow::Result<i64> {
+        let c = self
+            .db()
+            .query_row("SELECT poked_seq FROM peer_state WHERE node_id=?1", [peer], |r| r.get(0))
+            .optional()?;
+        Ok(c.unwrap_or(0))
+    }
+
+    pub fn set_poked_seq(&self, peer: &str, seq: i64) -> anyhow::Result<()> {
+        self.db().execute(
+            "INSERT INTO peer_state(node_id, poked_seq) VALUES(?1, ?2)
+             ON CONFLICT(node_id) DO UPDATE SET poked_seq=?2",
+            params![peer, seq],
+        )?;
+        Ok(())
+    }
+
+    /// Trust `node_id` as one of my devices. Written as a synced `peer` record, so every
+    /// device in the group learns about it.
+    pub fn add_peer(&self, node_id: &str, name: &str) -> anyhow::Result<()> {
+        let now = now_ms();
+        self.db().execute(
+            "INSERT INTO peers(node_id, name, added_at, updated_at, device_id, deleted) VALUES(?1,?2,?3,?3,?4,0)
+             ON CONFLICT(node_id) DO UPDATE SET name=?2, updated_at=?3, device_id=?4, deleted=0",
+            params![node_id, name, now, self.device_id],
+        )?;
+        Ok(())
+    }
+
+    /// Revoke a device everywhere: a synced tombstone. Its connections are refused from now on.
+    pub fn revoke_peer(&self, node_id: &str) -> anyhow::Result<()> {
+        let n = self.db().execute(
+            "UPDATE peers SET deleted=1, updated_at=?2, device_id=?3 WHERE node_id=?1",
+            params![node_id, now_ms(), self.device_id],
+        )?;
+        anyhow::ensure!(n == 1, "unknown device {node_id}");
+        Ok(())
+    }
+
+    pub fn is_peer(&self, node_id: &str) -> anyhow::Result<bool> {
+        let found = self
+            .db()
+            .query_row("SELECT 1 FROM peers WHERE node_id=?1 AND deleted=0", [node_id], |_| Ok(()))
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Paired devices other than `me`.
+    pub fn peers(&self, me: &str) -> anyhow::Result<Vec<PeerInfo>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT p.node_id, p.name, p.added_at, COALESCE(s.last_seen, 0), COALESCE(s.last_error, '')
+             FROM peers p LEFT JOIN peer_state s ON s.node_id=p.node_id
+             WHERE p.deleted=0 AND p.node_id<>?1 ORDER BY p.name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([me], |r| {
+            Ok(PeerInfo {
+                node_id: r.get(0)?,
+                name: r.get(1)?,
+                added_at: r.get(2)?,
+                last_seen: r.get(3)?,
+                last_error: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Last known `EndpointAddr` (JSON) for a peer, from pairing.
+    pub fn peer_addr(&self, node_id: &str) -> anyhow::Result<Option<String>> {
+        let addr: Option<String> =
+            self.db().query_row("SELECT addr FROM peer_state WHERE node_id=?1", [node_id], |r| r.get(0)).optional()?;
+        Ok(addr.filter(|a| !a.is_empty()))
+    }
+
+    pub fn set_peer_addr(&self, node_id: &str, addr: &str) -> anyhow::Result<()> {
+        self.db().execute(
+            "INSERT INTO peer_state(node_id, addr) VALUES(?1, ?2) ON CONFLICT(node_id) DO UPDATE SET addr=?2",
+            params![node_id, addr],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_attempt(&self, node_id: &str, error: Option<&str>) -> anyhow::Result<()> {
+        let db = self.db();
+        match error {
+            None => db.execute(
+                "INSERT INTO peer_state(node_id, last_seen) VALUES(?1, ?2)
+                 ON CONFLICT(node_id) DO UPDATE SET last_seen=?2, last_error=''",
+                params![node_id, now_ms()],
+            )?,
+            Some(e) => db.execute(
+                "INSERT INTO peer_state(node_id, last_error) VALUES(?1, ?2)
+                 ON CONFLICT(node_id) DO UPDATE SET last_error=?2",
+                params![node_id, e],
+            )?,
+        };
+        Ok(())
+    }
+}
+
+fn default_device_name() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .unwrap_or_else(|| "Lectern device".into())
+}

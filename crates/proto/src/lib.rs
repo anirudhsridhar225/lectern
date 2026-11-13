@@ -9,6 +9,12 @@ pub const KIND_FEED: &str = "feed";
 pub const KIND_ARTICLE_STATE: &str = "article_state";
 pub const KIND_BOOK: &str = "book";
 pub const KIND_BOOK_PROGRESS: &str = "book_progress";
+/// A paired device (P2P only). Synced so that pairing one device propagates to all of them.
+pub const KIND_PEER: &str = "peer";
+
+/// Record kinds the user can switch on or off per device ("sync categories").
+/// `peer` is not among them: the device list always syncs.
+pub const USER_KINDS: [&str; 4] = [KIND_FEED, KIND_ARTICLE_STATE, KIND_BOOK, KIND_BOOK_PROGRESS];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Record {
@@ -44,6 +50,67 @@ pub struct SyncResponse {
     /// More changes are waiting: sync again from `cursor` (with no new changes).
     #[serde(default)]
     pub more: bool,
+}
+
+// ---- P2P (iroh) -----------------------------------------------------------
+//
+// Each request is one QUIC bi-stream: the client writes a JSON message and finishes
+// the stream; the server answers with one JSON message and finishes.
+pub mod p2p {
+    use super::Record;
+    use serde::{Deserialize, Serialize};
+
+    /// Record sync between paired devices. Only peers in the `peers` table may connect.
+    pub const ALPN_SYNC: &[u8] = b"lectern/sync/1";
+    /// Pairing with a one-time invite. Open to anyone who holds a valid invite token.
+    pub const ALPN_PAIR: &[u8] = b"lectern/pair/1";
+    /// Prefix of a pairing ticket string (`lectern1:<base64url JSON Ticket>`).
+    pub const TICKET_PREFIX: &str = "lectern1:";
+    /// Largest message either side accepts.
+    pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct Ticket {
+        /// The inviting device's `EndpointAddr`, as JSON (id plus any known addresses).
+        pub addr: serde_json::Value,
+        /// One-time token. Expires after a few minutes.
+        pub token: String,
+        /// The inviting device's name, shown while pairing.
+        pub name: String,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct PairRequest {
+        pub token: String,
+        pub name: String,
+        /// The joining device's `EndpointAddr`, as JSON.
+        pub addr: serde_json::Value,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub enum PairResponse {
+        Ok { name: String },
+        Rejected { reason: String },
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub enum SyncRequest {
+        /// Send me records you changed after `since` (your changelog seq), limited to `kinds`.
+        Pull { since: i64, kinds: Vec<String>, limit: u32 },
+        /// I have new changes: pull from me soon. No response body beyond `Ack`.
+        Poke,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub enum SyncResponse {
+        Records {
+            records: Vec<Record>,
+            /// Resume from here next time.
+            cursor: i64,
+            more: bool,
+        },
+        Ack,
+    }
 }
 
 // ---- Auth ----------------------------------------------------------------

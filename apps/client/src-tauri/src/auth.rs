@@ -69,39 +69,23 @@ pub fn server_url(db: &Connection) -> rusqlite::Result<Option<String>> {
 }
 
 // ---- Refresh-token storage -------------------------------------------------
-// Desktop: the OS keychain when available. Mobile (sandboxed app storage) and
-// desktops without a keychain service: the app database.
+// Kept in the OS secret store (see `crate::secrets`); on Linux there is no database
+// fallback, and the frontend blocks the app until a keyring is running.
 
 mod secret {
     use super::*;
-
-    #[cfg(desktop)]
-    fn entry() -> Option<keyring::Entry> {
-        keyring::Entry::new("app.lectern.reader", "refresh-token").ok()
-    }
+    use crate::secrets::{OsSecrets, Secret, SecretStore};
 
     pub fn get(db: &Connection) -> Option<String> {
-        #[cfg(desktop)]
-        if let Some(t) = entry().and_then(|e| e.get_password().ok()) {
-            return Some(t);
-        }
-        meta_get(db, "refresh_token").ok().flatten().filter(|s| !s.is_empty())
+        OsSecrets.get(db, Secret::RefreshToken).ok().flatten()
     }
 
-    pub fn set(db: &Connection, token: &str) -> rusqlite::Result<()> {
-        #[cfg(desktop)]
-        if entry().is_some_and(|e| e.set_password(token).is_ok()) {
-            return meta_set(db, "refresh_token", "");
-        }
-        meta_set(db, "refresh_token", token)
+    pub fn set(db: &Connection, token: &str) -> anyhow::Result<()> {
+        Ok(OsSecrets.set(db, Secret::RefreshToken, token)?)
     }
 
-    pub fn clear(db: &Connection) -> rusqlite::Result<()> {
-        #[cfg(desktop)]
-        if let Some(e) = entry() {
-            let _ = e.delete_credential();
-        }
-        meta_set(db, "refresh_token", "")
+    pub fn clear(db: &Connection) -> anyhow::Result<()> {
+        Ok(OsSecrets.delete(db, Secret::RefreshToken)?)
     }
 }
 

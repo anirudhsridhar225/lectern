@@ -25,12 +25,41 @@ pub fn kick(app: &AppHandle) {
     let _ = app.emit("sync-requested", ());
 }
 
-fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
-    let mut out = vec![];
-    let mut stmt =
-        db.prepare("SELECT id, url, title, site_url, folder, updated_at, device_id, deleted FROM feeds WHERE dirty=1")?;
-    for r in stmt.query_map([], |r| {
-        Ok(Record {
+/// SELECT for one record kind. Table aliases: feeds `f`, article_state `s`, books `b`,
+/// peers `p`; `filter` is a WHERE clause over that alias.
+fn select_sql(kind: &str, filter: &str) -> Option<String> {
+    let cols = match kind {
+        KIND_FEED => "f.id, f.url, f.title, f.site_url, f.folder, f.updated_at, f.device_id, f.deleted FROM feeds f",
+        KIND_ARTICLE_STATE => "s.id, s.feed_id, s.read, s.starred, s.updated_at, s.device_id FROM article_state s",
+        KIND_BOOK => {
+            "b.id, b.kind, b.title, b.author, b.file_name, b.size, b.added_at, b.cover, b.updated_at, b.device_id,
+             b.deleted FROM books b"
+        }
+        KIND_BOOK_PROGRESS => "b.id, b.progress, b.location, b.last_opened, b.p_updated_at, b.p_device_id FROM books b",
+        KIND_PEER => {
+            "p.node_id, p.name, p.added_at, p.updated_at, p.device_id, p.deleted,
+             COALESCE((SELECT addr FROM peer_state WHERE node_id=p.node_id), '') FROM peers p"
+        }
+        _ => return None,
+    };
+    Some(format!("SELECT {cols} WHERE {filter}"))
+}
+
+/// Selective sync: records that may leave this device (the item, or its parent, is not
+/// "Keep on this device only"). Same aliases as `select_sql`.
+pub(crate) fn shareable(kind: &str) -> &'static str {
+    match kind {
+        KIND_FEED => "f.scope='synced'",
+        KIND_ARTICLE_STATE => "NOT EXISTS(SELECT 1 FROM feeds pf WHERE pf.id=s.feed_id AND pf.scope='local')",
+        KIND_BOOK => "b.scope='synced' AND b.updated_at > 0",
+        KIND_BOOK_PROGRESS => "b.scope='synced' AND b.p_updated_at > 0",
+        _ => "1",
+    }
+}
+
+fn row_to_record(kind: &str, r: &rusqlite::Row) -> rusqlite::Result<Record> {
+    Ok(match kind {
+        KIND_FEED => Record {
             kind: KIND_FEED.into(),
             id: r.get(0)?,
             data: json!({"url": r.get::<_, String>(1)?, "title": r.get::<_, String>(2)?,
@@ -38,14 +67,8 @@ fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
             updated_at: r.get(5)?,
             device_id: r.get(6)?,
             deleted: r.get(7)?,
-        })
-    })? {
-        out.push(r?);
-    }
-    let mut stmt =
-        db.prepare("SELECT id, feed_id, read, starred, updated_at, device_id FROM article_state WHERE dirty=1")?;
-    for r in stmt.query_map([], |r| {
-        Ok(Record {
+        },
+        KIND_ARTICLE_STATE => Record {
             kind: KIND_ARTICLE_STATE.into(),
             id: r.get(0)?,
             data: json!({"feed_id": r.get::<_, String>(1)?, "read": r.get::<_, bool>(2)?,
@@ -53,16 +76,8 @@ fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
             updated_at: r.get(4)?,
             device_id: r.get(5)?,
             deleted: false,
-        })
-    })? {
-        out.push(r?);
-    }
-    let mut stmt = db.prepare(
-        "SELECT id, kind, title, author, file_name, size, added_at, cover, updated_at, device_id, deleted
-         FROM books WHERE dirty=1",
-    )?;
-    for r in stmt.query_map([], |r| {
-        Ok(Record {
+        },
+        KIND_BOOK => Record {
             kind: KIND_BOOK.into(),
             id: r.get(0)?,
             data: json!({"kind": r.get::<_, String>(1)?, "title": r.get::<_, String>(2)?,
@@ -72,14 +87,8 @@ fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
             updated_at: r.get(8)?,
             device_id: r.get(9)?,
             deleted: r.get(10)?,
-        })
-    })? {
-        out.push(r?);
-    }
-    let mut stmt =
-        db.prepare("SELECT id, progress, location, last_opened, p_updated_at, p_device_id FROM books WHERE p_dirty=1")?;
-    for r in stmt.query_map([], |r| {
-        Ok(Record {
+        },
+        KIND_BOOK_PROGRESS => Record {
             kind: KIND_BOOK_PROGRESS.into(),
             id: r.get(0)?,
             data: json!({"progress": r.get::<_, f64>(1)?, "location": r.get::<_, String>(2)?,
@@ -87,9 +96,46 @@ fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
             updated_at: r.get(4)?,
             device_id: r.get(5)?,
             deleted: false,
-        })
-    })? {
-        out.push(r?);
+        },
+        _ => Record {
+            kind: KIND_PEER.into(),
+            id: r.get(0)?,
+            // `addr`: last known EndpointAddr (JSON), a dialing hint for devices that learn
+            // about this peer second-hand and can't look it up (LAN-only, no mDNS).
+            data: json!({"name": r.get::<_, String>(1)?, "added_at": r.get::<_, i64>(2)?,
+                         "addr": r.get::<_, String>(6)?}),
+            updated_at: r.get(3)?,
+            device_id: r.get(4)?,
+            deleted: r.get(5)?,
+        },
+    })
+}
+
+pub(crate) fn query_records(
+    db: &Connection,
+    kind: &str,
+    filter: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<Record>> {
+    let Some(sql) = select_sql(kind, filter) else { return Ok(vec![]) };
+    let mut stmt = db.prepare_cached(&sql)?;
+    let rows = stmt.query_map(params, |r| row_to_record(kind, r))?;
+    rows.collect()
+}
+
+/// Locally changed records to push to the server: dirty, in an enabled category, shareable.
+fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
+    let off = crate::scope::disabled_kinds(db)?;
+    let mut out = vec![];
+    for (kind, dirty) in [
+        (KIND_FEED, "f.dirty=1"),
+        (KIND_ARTICLE_STATE, "s.dirty=1"),
+        (KIND_BOOK, "b.dirty=1"),
+        (KIND_BOOK_PROGRESS, "b.p_dirty=1"),
+    ] {
+        if !off.contains(kind) {
+            out.extend(query_records(db, kind, &format!("{dirty} AND {}", shareable(kind)), [])?);
+        }
     }
     Ok(out)
 }
@@ -117,8 +163,34 @@ fn s(v: &serde_json::Value, k: &str) -> String {
     v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string()
 }
 
-/// Apply one remote record under LWW. Returns true if local state changed.
-fn apply(db: &Connection, books_dir: &std::path::Path, r: &Record) -> rusqlite::Result<bool> {
+fn is_local(db: &Connection, sql: &str, id: &str) -> rusqlite::Result<bool> {
+    Ok(db.query_row(sql, [id], |r| r.get::<_, String>(0)).optional()?.as_deref() == Some(crate::scope::LOCAL))
+}
+
+/// True if this device keeps the record's item (or its parent) to itself. Incoming
+/// versions are then ignored: the local copy is detached from the other devices.
+fn kept_local(db: &Connection, r: &Record) -> rusqlite::Result<bool> {
+    match r.kind.as_str() {
+        KIND_FEED => is_local(db, "SELECT scope FROM feeds WHERE id=?1", &r.id),
+        KIND_ARTICLE_STATE => {
+            let feed = r.data.get("feed_id").and_then(|x| x.as_str()).unwrap_or_default();
+            is_local(db, "SELECT scope FROM feeds WHERE id=?1", feed)
+        }
+        KIND_BOOK | KIND_BOOK_PROGRESS => is_local(db, "SELECT scope FROM books WHERE id=?1", &r.id),
+        _ => Ok(false),
+    }
+}
+
+/// Apply one remote record under LWW, honouring selective sync: records in a category
+/// this device switched off, or for items it keeps local, are dropped.
+/// Returns true if local state changed.
+pub(crate) fn apply(db: &Connection, books_dir: &std::path::Path, r: &Record) -> rusqlite::Result<bool> {
+    if r.kind != KIND_PEER && crate::scope::disabled_kinds(db)?.contains(&r.kind) {
+        return Ok(false);
+    }
+    if kept_local(db, r)? {
+        return Ok(false);
+    }
     let d = &r.data;
     match r.kind.as_str() {
         KIND_FEED => {
@@ -208,9 +280,46 @@ fn apply(db: &Connection, books_dir: &std::path::Path, r: &Record) -> rusqlite::
                 ],
             )?;
         }
+        KIND_PEER => {
+            let local = local_version(db, "SELECT updated_at, device_id FROM peers WHERE node_id=?1", &r.id)?;
+            if local.as_ref().is_some_and(|(u, dev)| !r.wins_over(*u, dev)) {
+                return Ok(false);
+            }
+            db.execute(
+                "INSERT INTO peers(node_id, name, added_at, updated_at, device_id, deleted)
+                 VALUES(?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(node_id) DO UPDATE SET name=?2, added_at=?3, updated_at=?4, device_id=?5, deleted=?6",
+                params![
+                    r.id,
+                    s(d, "name"),
+                    d.get("added_at").and_then(|x| x.as_i64()).unwrap_or(0),
+                    r.updated_at,
+                    r.device_id,
+                    r.deleted
+                ],
+            )?;
+            let addr = s(d, "addr");
+            if !addr.is_empty() {
+                db.execute(
+                    "INSERT INTO peer_state(node_id, addr) VALUES(?1, ?2)
+                     ON CONFLICT(node_id) DO UPDATE SET addr=?2 WHERE addr=''",
+                    params![r.id, addr],
+                )?;
+            }
+        }
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+#[cfg(test)]
+pub(crate) fn apply_for_test(db: &Connection, books_dir: &std::path::Path, r: &Record) -> bool {
+    apply(db, books_dir, r).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn collect_for_test(db: &Connection) -> Vec<Record> {
+    collect_changes(db).unwrap()
 }
 
 pub async fn download_blob(app: &AppHandle, state: &AppState, sha: &str) -> anyhow::Result<Vec<u8>> {
@@ -225,7 +334,8 @@ pub async fn download_blob(app: &AppHandle, state: &AppState, sha: &str) -> anyh
 async fn upload_pending(app: &AppHandle, state: &AppState) -> anyhow::Result<usize> {
     let pending: Vec<(String, String)> = {
         let db = state.db();
-        let mut stmt = db.prepare("SELECT id, kind FROM books WHERE local=1 AND uploaded=0 AND deleted=0")?;
+        let mut stmt =
+            db.prepare("SELECT id, kind FROM books WHERE local=1 AND uploaded=0 AND deleted=0 AND scope='synced'")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -426,6 +536,18 @@ mod tests {
         assert_eq!(changes[0].data, json!({"feed_id": "f1", "read": true, "starred": true}));
         assert_eq!(changes[1].data, json!({"progress": 0.75, "location": "epubcfi(/6/4)", "last_opened": 130}));
         assert_eq!(changes[2].data["folder"], "Tech");
+
+        // The P2P migration backfilled the changelog for records that predate it.
+        let logged: Vec<String> = db
+            .prepare("SELECT kind || ':' || id FROM changelog ORDER BY kind")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(logged, ["article_state:a1", "book:b1", "book_progress:b1", "feed:f1"]);
+        let scope: String = db.query_row("SELECT scope FROM feeds WHERE id='f1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(scope, "synced");
 
         // And it stays writable.
         clear_dirty(&db, &changes).unwrap();

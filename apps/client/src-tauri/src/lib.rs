@@ -3,10 +3,13 @@ mod db;
 mod error;
 mod feeds;
 mod library;
+pub mod p2p;
+mod scope;
+mod secrets;
 mod state;
 mod sync;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tauri::Manager;
 
@@ -30,13 +33,15 @@ pub fn run() {
                 .timeout(std::time::Duration::from_secs(60))
                 .build()?;
             app.manage(state::AppState {
-                db: Mutex::new(conn),
+                db: Arc::new(Mutex::new(conn)),
                 device_id,
                 books_dir,
                 http,
                 sync_lock: tokio::sync::Mutex::new(()),
                 auth: Default::default(),
+                p2p: Default::default(),
             });
+            tauri::async_runtime::spawn(p2p::commands::start_if_paired(app.handle().clone()));
             #[cfg(mobile)]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -69,6 +74,18 @@ pub fn run() {
             library::update_book_progress,
             library::delete_book,
             sync::sync_now,
+            secrets::secret_store_status,
+            scope::get_sync_settings,
+            scope::set_sync_category,
+            scope::set_default_scope,
+            scope::set_scope,
+            p2p::commands::p2p_status,
+            p2p::commands::p2p_create_invite,
+            p2p::commands::p2p_pair,
+            p2p::commands::p2p_sync_now,
+            p2p::commands::p2p_revoke,
+            p2p::commands::p2p_set_device_name,
+            p2p::commands::p2p_set_net,
             auth::get_account,
             auth::set_server_url,
             auth::sign_in,

@@ -16,6 +16,24 @@
   import { media } from "./lib/ui.svelte";
   import { feeds, loadFeeds, refresh, view } from "./lib/feeds.svelte";
   import { syncNow, startSync, stopSync } from "./lib/sync";
+  import KeyringGate from "./components/common/KeyringGate.svelte";
+  import { api, type SecretStoreStatus } from "./lib/api";
+
+  // Linux without a running keyring: block the app (see src-tauri/src/secrets.rs).
+  let keyring = $state<SecretStoreStatus | null>(null);
+  let started = false;
+
+  function start() {
+    keyring = null;
+    if (started) return;
+    started = true;
+    loadFeeds();
+    (async () => {
+      try { await syncNow(); } catch { /* shown in Settings */ }
+      await refresh(undefined, true);
+    })();
+    startSync();
+  }
 
   onMount(() => {
     applyTheme();
@@ -23,16 +41,14 @@
     const onScheme = () => nav.theme === "system" && applyTheme();
     scheme.addEventListener("change", onScheme);
 
-    loadFeeds();
-    (async () => {
-      try { await syncNow(); } catch { /* shown in Settings */ }
-      await refresh(undefined, true);
-    })();
-    startSync();
+    api.secretStoreStatus().then(
+      (s) => (s.available ? start() : (keyring = s)),
+      () => start(),
+    );
 
     return () => {
       scheme.removeEventListener("change", onScheme);
-      stopSync();
+      if (started) stopSync();
     };
   });
 
@@ -110,7 +126,7 @@
   }
 </script>
 
-<div class="app" class:desktop={media.desktop} class:mobile={!media.desktop}>
+<div class="app" class:desktop={media.desktop} class:mobile={!media.desktop} inert={!!keyring}>
   {#if media.desktop}
     <aside class="sidebar"><Sidebar /></aside>
   {/if}
@@ -180,6 +196,10 @@
 {/if}
 
 <Overlays />
+
+{#if keyring}
+  <KeyringGate status={keyring} onready={start} />
+{/if}
 
 <style>
   .app { height: 100%; display: flex; overflow: hidden; }
