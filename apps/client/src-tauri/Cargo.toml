@@ -50,3 +50,5 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+# In-process iroh-relay with a self-signed cert, for the relayed-path e2e (p2p/tests.rs).
+iroh = { version = "1.4", features = ["test-utils"] }
