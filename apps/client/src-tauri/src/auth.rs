@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use lectern_proto::{Me, OAuthError, SessionInfo, TokenResponse, CLIENT_ID};
-use rand::RngCore;
+use rand::{rngs::SysRng, TryRng};
 use rusqlite::Connection;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -60,7 +60,7 @@ pub struct AccountInfo {
 
 fn random() -> String {
     let mut b = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    SysRng.try_fill_bytes(&mut b).expect("OS random number generator failed");
     URL_SAFE_NO_PAD.encode(b)
 }
 
