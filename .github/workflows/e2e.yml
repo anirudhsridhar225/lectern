@@ -9,7 +9,8 @@ name: E2E
 on:
   pull_request:
   push:
-    branches: [main]
+    # p2p: the integration branch every P2P phase merges into before main.
+    branches: [main, p2p]
 
 permissions:
   contents: read
