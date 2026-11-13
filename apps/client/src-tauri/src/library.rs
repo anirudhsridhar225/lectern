@@ -22,10 +22,12 @@ pub struct Book {
     location: String,
     last_opened: i64,
     local: bool,
+    /// "synced" or "local" (Keep on this device only).
+    scope: String,
 }
 
 const BOOK_COLS: &str =
-    "id, kind, title, author, file_name, size, added_at, cover, progress, location, last_opened, local";
+    "id, kind, title, author, file_name, size, added_at, cover, progress, location, last_opened, local, scope";
 
 fn row_to_book(r: &Row) -> rusqlite::Result<Book> {
     Ok(Book {
@@ -41,6 +43,7 @@ fn row_to_book(r: &Row) -> rusqlite::Result<Book> {
         location: r.get(9)?,
         last_opened: r.get(10)?,
         local: r.get(11)?,
+        scope: r.get(12)?,
     })
 }
 
@@ -105,14 +108,14 @@ pub async fn import_book(app: AppHandle, state: State<'_, AppState>, path: Strin
     let now = now_ms();
     let db = state.db();
     db.execute(
-        "INSERT INTO books(id, kind, title, file_name, size, added_at, updated_at, device_id, deleted, dirty, local, uploaded)
-         VALUES(?1,?2,?3,?4,?5,?6,?6,?7,0,1,1,0)
+        "INSERT INTO books(id, kind, title, file_name, size, added_at, updated_at, device_id, deleted, dirty, local, uploaded, scope)
+         VALUES(?1,?2,?3,?4,?5,?6,?6,?7,0,1,1,0,?8)
          ON CONFLICT(id) DO UPDATE SET local=1,
             deleted=0,
             dirty=CASE WHEN deleted=1 THEN 1 ELSE dirty END,
             updated_at=CASE WHEN deleted=1 THEN ?6 ELSE updated_at END,
             device_id=CASE WHEN deleted=1 THEN ?7 ELSE device_id END",
-        params![id, kind, title, file_name, bytes.len() as i64, now, state.device_id],
+        params![id, kind, title, file_name, bytes.len() as i64, now, state.device_id, crate::scope::default_scope(&db)?],
     )?;
     Ok(get_book(&db, &id)?)
 }

@@ -14,6 +14,7 @@ export interface Feed {
   unread: number;
   last_fetched: number; // ms epoch
   last_error: string | null;
+  scope: SyncScope;
 }
 
 export interface ArticleSummary {
@@ -65,7 +66,15 @@ export interface RefreshResult {
 export const hooks = { onLocalChange: () => {} };
 const changed = <T>(p: Promise<T>) => p.then((v) => (hooks.onLocalChange(), v));
 
+/** Linux only can report unavailable: no Secret Service keyring is running. */
+export interface SecretStoreStatus {
+  available: boolean;
+  detail: string;
+  os: string;
+}
+
 export const api = {
+  secretStoreStatus: () => invoke<SecretStoreStatus>("secret_store_status"),
   listFeeds: () => invoke<Feed[]>("list_feeds"),
   feedCounts: () => invoke<{ all_unread: number; starred: number }>("feed_counts"),
   /** Accepts a feed URL or a website URL (auto-discovers the feed). Returns feed id. */
@@ -133,7 +142,11 @@ export interface Book {
   location: string; // "" if never opened
   last_opened: number; // 0 if never
   local: boolean; // file present on this device
+  scope: SyncScope;
 }
+
+/** "local" = Keep on this device only (never sent to other devices). */
+export type SyncScope = "synced" | "local";
 
 export interface Me {
   id: string;
