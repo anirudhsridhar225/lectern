@@ -245,6 +245,60 @@ impl Store {
     }
 }
 
+/// A book this device wants the file for.
+pub struct WantedFile {
+    pub kind: String,
+    /// From the synced metadata; 0 if unknown.
+    pub size: i64,
+    pub local: bool,
+}
+
+impl Store {
+    pub fn books_dir(&self) -> &std::path::Path {
+        &self.books_dir
+    }
+
+    /// The file to serve for `id`, if this device shares it: a synced (not "this device
+    /// only") book whose file is here, while the Library category is on.
+    pub fn shared_file(&self, id: &str) -> anyhow::Result<Option<PathBuf>> {
+        let db = self.db();
+        if scope::disabled_kinds(&db)?.contains(KIND_BOOK) {
+            return Ok(None);
+        }
+        let kind: Option<String> = db
+            .query_row("SELECT kind FROM books WHERE id=?1 AND deleted=0 AND local=1 AND scope='synced'", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(kind.map(|k| crate::library::book_path(&self.books_dir, id, &k)).filter(|p| p.exists()))
+    }
+
+    pub fn wanted_file(&self, id: &str) -> anyhow::Result<Option<WantedFile>> {
+        Ok(self
+            .db()
+            .query_row("SELECT kind, size, local FROM books WHERE id=?1 AND deleted=0", [id], |r| {
+                Ok(WantedFile { kind: r.get(0)?, size: r.get(1)?, local: r.get(2)? })
+            })
+            .optional()?)
+    }
+
+    pub fn mark_downloaded(&self, id: &str) -> anyhow::Result<()> {
+        self.db().execute("UPDATE books SET local=1 WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// Synced books whose file isn't on this device yet.
+    pub fn missing_files(&self) -> anyhow::Result<Vec<String>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT id FROM books WHERE deleted=0 AND local=0 AND scope='synced' AND updated_at > 0
+             ORDER BY MAX(last_opened, added_at) DESC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
 fn default_device_name() -> String {
     std::fs::read_to_string("/etc/hostname")
         .ok()

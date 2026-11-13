@@ -7,7 +7,8 @@
 //!   cursor; the peer answers with records, filtered by selective sync on both sides.
 //!   After pulling, a device "pokes" the peer if it has newer changes, so the peer pulls back.
 //!
-//! Book files (`lectern/blob/1`) are phase 2.
+//! - `lectern/blob/1`: book files by sha256, verified and resumable (see `blob`).
+mod blob;
 pub mod commands;
 mod store;
 #[cfg(test)]
@@ -21,6 +22,7 @@ use std::{
 };
 
 use base64::Engine as _;
+pub use blob::{BlobError, FetchStats};
 use iroh::{
     address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver},
     endpoint::{presets, Connection},
@@ -82,6 +84,9 @@ pub struct SyncReport {
     pub pulled: usize,
     pub peers_ok: usize,
     pub peers_failed: usize,
+    /// Book files downloaded after the round (automatic download policy only).
+    #[serde(default)]
+    pub downloaded: usize,
 }
 
 type Invites = Arc<Mutex<HashMap<String, Instant>>>;
@@ -94,13 +99,19 @@ pub struct Node {
     wake: Arc<Notify>,
     /// Held for the duration of a sync round (and by cursor resets).
     pub sync_lock: tokio::sync::Mutex<()>,
+    downloads: blob::DownloadLocks,
+    /// Tests: abort a download once this many bytes are on disk ("kill mid-transfer").
+    #[cfg(test)]
+    test_stop_after: std::sync::atomic::AtomicU64,
 }
 
 impl Node {
     pub async fn spawn(store: Arc<Store>, net: &NetConfig) -> anyhow::Result<Arc<Self>> {
-        let mut builder = Endpoint::builder(presets::Minimal)
-            .secret_key(store.secret_key()?)
-            .alpns(vec![ALPN_SYNC.to_vec(), ALPN_PAIR.to_vec()]);
+        let mut builder = Endpoint::builder(presets::Minimal).secret_key(store.secret_key()?).alpns(vec![
+            ALPN_SYNC.to_vec(),
+            ALPN_PAIR.to_vec(),
+            ALPN_BLOB.to_vec(),
+        ]);
         builder = match &net.internet {
             Internet::Off => builder.relay_mode(RelayMode::Disabled),
             other => {
@@ -128,8 +139,18 @@ impl Node {
         let router = Router::builder(endpoint)
             .accept(ALPN_SYNC, SyncHandler { store: store.clone(), wake: wake.clone() })
             .accept(ALPN_PAIR, PairHandler { store: store.clone(), invites: invites.clone(), wake: wake.clone() })
+            .accept(ALPN_BLOB, blob::BlobHandler { store: store.clone() })
             .spawn();
-        Ok(Arc::new(Self { router, store, invites, wake, sync_lock: Default::default() }))
+        Ok(Arc::new(Self {
+            router,
+            store,
+            invites,
+            wake,
+            sync_lock: Default::default(),
+            downloads: Default::default(),
+            #[cfg(test)]
+            test_stop_after: std::sync::atomic::AtomicU64::new(u64::MAX),
+        }))
     }
 
     pub fn endpoint(&self) -> &Endpoint {
@@ -270,8 +291,9 @@ impl Node {
                 if node.endpoint().is_closed() {
                     break;
                 }
-                if let Ok(report) = node.sync_all().await {
-                    if report.pulled > 0 {
+                if let Ok(mut report) = node.sync_all().await {
+                    report.downloaded = node.download_missing().await;
+                    if report.pulled > 0 || report.downloaded > 0 {
                         on_change(&report);
                     }
                 }

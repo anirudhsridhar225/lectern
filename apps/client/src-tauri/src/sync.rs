@@ -331,6 +331,15 @@ pub async fn download_blob(app: &AppHandle, state: &AppState, sha: &str) -> anyh
     Ok(resp.bytes().await?.to_vec())
 }
 
+/// True if signed in and the sync server holds this book's file.
+pub async fn server_has_blob(app: &AppHandle, state: &AppState, sha: &str) -> bool {
+    if !matches!(auth::server_url(&state.db()), Ok(Some(_))) {
+        return false;
+    }
+    let head = auth::send(app, state, |c, s, t| c.head(format!("{s}/v1/blobs/{sha}")).bearer_auth(t)).await;
+    head.is_ok_and(|r| r.status().is_success())
+}
+
 async fn upload_pending(app: &AppHandle, state: &AppState) -> anyhow::Result<usize> {
     let pending: Vec<(String, String)> = {
         let db = state.db();

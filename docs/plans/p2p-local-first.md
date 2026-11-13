@@ -142,6 +142,15 @@ category settings before `apply`, as defence in depth.
   relay works because forwarded records also get local seqs.
 - `lectern/blob/1`: `GET sha256` → stream bytes. The receiver hashes while writing to a
   temp file and renames on match. Resumable via byte offset.
+  - **As built (phase 2):** the request is `{id, offset, head}`; the reply is a
+    length-prefixed JSON header (`Ok {size}` / `NotFound`) followed by raw bytes. The
+    partial file is `books/.partial/<id>.part`. A hash mismatch discards it, retries that
+    peer once from byte 0 (the bad bytes may have been in an earlier partial), then moves
+    on to the next peer. Peers are tried most recently seen first. Only paired devices
+    get files, and only for synced, non-deleted books held locally, with the Library
+    category on. `book_file` tries peers first, then the server, and now verifies the
+    server's bytes too. **Remove download** refuses unless another device or the server
+    confirms it has the file, and never applies to "this device only" books.
 - Triggers: on app foreground, on local change (existing 3 s debounce), on peer
   discovered, and every 5 min while open. Mobile syncs in the foreground only.
 

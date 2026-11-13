@@ -22,6 +22,24 @@ pub const SYNCED: &str = "synced";
 pub const LOCAL: &str = "local";
 
 const DISABLED_KEY: &str = "sync_disabled_kinds";
+const DOWNLOAD_KEY: &str = "download_policy";
+
+/// Book files: fetch every synced book as soon as its record arrives.
+pub const DOWNLOAD_AUTO: &str = "auto";
+/// Fetch a book's file the first time it's opened (default on mobile).
+pub const DOWNLOAD_ON_OPEN: &str = "on_open";
+/// Metadata and progress only; files never come to this device.
+pub const DOWNLOAD_NEVER: &str = "never";
+
+pub fn download_policy(db: &Connection) -> rusqlite::Result<&'static str> {
+    Ok(match meta_get(db, DOWNLOAD_KEY)?.as_deref() {
+        Some(DOWNLOAD_AUTO) => DOWNLOAD_AUTO,
+        Some(DOWNLOAD_ON_OPEN) => DOWNLOAD_ON_OPEN,
+        Some(DOWNLOAD_NEVER) => DOWNLOAD_NEVER,
+        _ if cfg!(any(target_os = "android", target_os = "ios")) => DOWNLOAD_ON_OPEN,
+        _ => DOWNLOAD_AUTO,
+    })
+}
 const DEFAULT_SCOPE_KEY: &str = "sync_default_scope";
 
 /// Record kinds this device has switched off.
@@ -120,6 +138,8 @@ pub struct SyncSettings {
     pub categories: Vec<(String, bool)>,
     /// Scope given to newly added feeds and books.
     pub default_scope: String,
+    /// "auto" | "on_open" | "never": when book files come to this device.
+    pub download_policy: String,
 }
 
 #[tauri::command]
@@ -129,6 +149,7 @@ pub fn get_sync_settings(state: State<'_, AppState>) -> Result<SyncSettings> {
     Ok(SyncSettings {
         categories: USER_KINDS.iter().map(|k| (k.to_string(), !off.contains(*k))).collect(),
         default_scope: default_scope(&db)?.into(),
+        download_policy: download_policy(&db)?.into(),
     })
 }
 
@@ -151,6 +172,16 @@ pub async fn set_sync_category(state: State<'_, AppState>, kind: String, enabled
 pub fn set_default_scope(state: State<'_, AppState>, scope: String) -> Result<()> {
     check_scope(&scope)?;
     meta_set(&state.db(), DEFAULT_SCOPE_KEY, &scope)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_download_policy(state: State<'_, AppState>, policy: String) -> Result<()> {
+    let ok = [DOWNLOAD_AUTO, DOWNLOAD_ON_OPEN, DOWNLOAD_NEVER].contains(&policy.as_str());
+    if !ok {
+        return Err(anyhow::anyhow!("download policy must be auto, on_open or never").into());
+    }
+    meta_set(&state.db(), DOWNLOAD_KEY, &policy)?;
     Ok(())
 }
 
