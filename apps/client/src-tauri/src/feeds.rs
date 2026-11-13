@@ -340,7 +340,7 @@ fn parse_feed(bytes: &[u8], feed_url: &str) -> anyhow::Result<ParsedFeed> {
                 guid: e.id,
                 title: e.title.map(|t| t.content).unwrap_or_default(),
                 link,
-                author: e.authors.first().map(|a| a.name.clone()).unwrap_or_default(),
+                author: e.authors.first().and_then(|a| a.name.clone()).unwrap_or_default(),
                 summary: e.summary.map(|t| t.content).unwrap_or_default(),
                 content: e.content.and_then(|c| c.body).unwrap_or_default(),
                 image,
