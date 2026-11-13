@@ -23,10 +23,27 @@ run = "pnpm tauri dev"
 
 [tasks.test]
 description = "Rust tests (server integration tests need `mise run db:up`) and Svelte type check"
-run = ["cargo test --workspace --exclude lectern", "pnpm -C apps/client check"]
+run = ["cargo test --workspace --locked", "pnpm -C apps/client check"]
 
 [tasks.lint]
-run = "cargo clippy --workspace --all-targets -- -D warnings"
+description = "rustfmt check, clippy and svelte-check (what the pre-commit hook runs)"
+run = ["cargo fmt --all --check", "cargo clippy --workspace --all-targets --locked -- -D warnings", "pnpm -C apps/client check"]
+
+[tasks.fmt]
+description = "Format Rust code"
+run = "cargo fmt --all"
+
+[tasks.pipeline]
+description = "Full local pipeline: lint, build, tests, browser e2e (starts the dev stack). Same as pre-push."
+run = "scripts/pipeline.sh"
+
+[tasks."pipeline:quick"]
+description = "Pipeline without browser e2e"
+run = "scripts/pipeline.sh --quick"
+
+[tasks."pipeline:log"]
+description = "Show the latest background (post-commit) pipeline log for this worktree"
+run = 'less -R "$(git rev-parse --absolute-git-dir)/lectern-pipeline/latest.log"'
 
 [tasks."android:build"]
 run = "scripts/android.sh build"

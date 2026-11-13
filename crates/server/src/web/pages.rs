@@ -34,7 +34,13 @@ pub struct Login {
 
 impl Login {
     pub fn new(state: &AppState, jar: &PrivateCookieJar) -> Self {
-        Login { providers: providers(state), signups: state.cfg.allow_signups, device: app_device(jar), email: String::new(), error: None }
+        Login {
+            providers: providers(state),
+            signups: state.cfg.allow_signups,
+            device: app_device(jar),
+            email: String::new(),
+            error: None,
+        }
     }
     pub fn with_email(mut self, email: &str) -> Self {
         self.email = email.trim().to_string();
@@ -157,11 +163,12 @@ fn day(t: chrono::DateTime<chrono::Utc>) -> String {
 impl Account {
     pub async fn load(state: &AppState, user: &User) -> anyhow::Result<Self> {
         type Row = (Uuid, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>);
-        let pk: Vec<Row> =
-            sqlx::query_as("SELECT id, name, created_at, last_used_at FROM passkeys WHERE user_id = $1 ORDER BY created_at")
-                .bind(user.id)
-                .fetch_all(&state.db)
-                .await?;
+        let pk: Vec<Row> = sqlx::query_as(
+            "SELECT id, name, created_at, last_used_at FROM passkeys WHERE user_id = $1 ORDER BY created_at",
+        )
+        .bind(user.id)
+        .fetch_all(&state.db)
+        .await?;
         let ids: Vec<(String, Option<String>)> =
             sqlx::query_as("SELECT provider, email FROM identities WHERE user_id = $1 ORDER BY created_at")
                 .bind(user.id)

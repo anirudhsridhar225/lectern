@@ -37,9 +37,7 @@ pub fn verify_access(state: &AppState, token: &str) -> Option<Claims> {
     let mut v = Validation::new(Algorithm::HS256);
     v.set_issuer(&[state.cfg.public_url.as_str()]);
     v.leeway = 30;
-    jsonwebtoken::decode::<Claims>(token, &DecodingKey::from_secret(&state.cfg.jwt_key), &v)
-        .ok()
-        .map(|d| d.claims)
+    jsonwebtoken::decode::<Claims>(token, &DecodingKey::from_secret(&state.cfg.jwt_key), &v).ok().map(|d| d.claims)
 }
 
 /// Create a session for a newly signed-in device. Returns (session_id, refresh_token).

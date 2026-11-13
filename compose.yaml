@@ -1,6 +1,10 @@
 # Local development stack: `mise run db:up` (or `docker compose up -d`).
 #   Postgres  localhost:5432   user/password/db: lectern
 #   Mailpit   http://localhost:8025 shows every email the server sends (SMTP on :1025)
+# Fixed project name: every git worktree shares this one stack instead of
+# starting its own and colliding on the ports.
+name: lectern
+
 services:
   postgres:
     image: postgres:17-alpine

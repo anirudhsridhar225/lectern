@@ -459,12 +459,16 @@ mod redirect {
                 let target = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
                 let Ok(u) = url::Url::parse(&format!("http://127.0.0.1{target}")) else { continue };
                 if u.path() != lectern_proto::LOOPBACK_REDIRECT_PATH {
-                    let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
                     continue;
                 }
                 let params: HashMap<String, String> = u.query_pairs().into_owned().collect();
                 if params.get("state") != Some(&expected_state) {
-                    let _ = sock.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
                     continue;
                 }
                 let ok = params.contains_key("code");

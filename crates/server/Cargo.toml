@@ -2,6 +2,7 @@
 name = "lectern-server"
 version = "0.1.0"
 edition = "2021"
+publish = false
 description = "Lectern multi-user sync and auth server"
 
 [dependencies]

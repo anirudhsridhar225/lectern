@@ -55,9 +55,8 @@ fn get_book(db: &Connection, id: &str) -> rusqlite::Result<Book> {
 #[tauri::command]
 pub fn list_books(state: State<'_, AppState>) -> Result<Vec<Book>> {
     let db = state.db();
-    let mut stmt = db.prepare(&format!(
-        "SELECT {BOOK_COLS} FROM books WHERE deleted=0 ORDER BY MAX(last_opened, added_at) DESC"
-    ))?;
+    let mut stmt =
+        db.prepare(&format!("SELECT {BOOK_COLS} FROM books WHERE deleted=0 ORDER BY MAX(last_opened, added_at) DESC"))?;
     let rows = stmt.query_map([], row_to_book)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -65,9 +64,7 @@ pub fn list_books(state: State<'_, AppState>) -> Result<Vec<Book>> {
 fn detect_kind(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"%PDF") || bytes.windows(4).take(1024).any(|w| w == b"%PDF") {
         Some("pdf")
-    } else if bytes.starts_with(b"PK\x03\x04")
-        && bytes.windows(20).take(200).any(|w| w == b"application/epub+zip")
-    {
+    } else if bytes.starts_with(b"PK\x03\x04") && bytes.windows(20).take(200).any(|w| w == b"application/epub+zip") {
         Some("epub")
     } else {
         None
@@ -79,16 +76,20 @@ fn file_name_of(path: &str) -> String {
     let decoded = percent_decode(raw);
     // content:// URIs often end in an opaque id like "document/msf:1234" — keep it
     // only if it looks like a file name.
-    if decoded.contains('.') { decoded } else { String::new() }
+    if decoded.contains('.') {
+        decoded
+    } else {
+        String::new()
+    }
 }
 
 #[tauri::command]
 pub async fn import_book(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<Book> {
     let fp = url::Url::parse(&path)
-            .ok()
-            .filter(|u| u.scheme() != "file" && u.scheme().len() > 1)
-            .map(tauri_plugin_fs::FilePath::Url)
-            .unwrap_or_else(|| tauri_plugin_fs::FilePath::Path(PathBuf::from(&path)));
+        .ok()
+        .filter(|u| u.scheme() != "file" && u.scheme().len() > 1)
+        .map(tauri_plugin_fs::FilePath::Url)
+        .unwrap_or_else(|| tauri_plugin_fs::FilePath::Path(PathBuf::from(&path)));
     let bytes = app.fs().read(fp)?;
     let kind = detect_kind(&bytes).ok_or_else(|| anyhow::anyhow!("Not a PDF or EPUB file"))?;
     let id = hex::encode(Sha256::digest(&bytes));
@@ -99,10 +100,8 @@ pub async fn import_book(app: AppHandle, state: State<'_, AppState>, path: Strin
         std::fs::rename(&tmp, &dest)?;
     }
     let file_name = file_name_of(&path);
-    let title = file_name
-        .rsplit_once('.')
-        .map(|(stem, _)| stem.replace(['_', '-'], " "))
-        .unwrap_or_else(|| "Untitled".into());
+    let title =
+        file_name.rsplit_once('.').map(|(stem, _)| stem.replace(['_', '-'], " ")).unwrap_or_else(|| "Untitled".into());
     let now = now_ms();
     let db = state.db();
     db.execute(
@@ -120,9 +119,8 @@ pub async fn import_book(app: AppHandle, state: State<'_, AppState>, path: Strin
 
 #[tauri::command]
 pub async fn book_file(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Response> {
-    let (kind, local): (String, bool) = state
-        .db()
-        .query_row("SELECT kind, local FROM books WHERE id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let (kind, local): (String, bool) =
+        state.db().query_row("SELECT kind, local FROM books WHERE id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let path = book_path(&state.books_dir, &id, &kind);
     if local && path.exists() {
         return Ok(Response::new(std::fs::read(&path)?));

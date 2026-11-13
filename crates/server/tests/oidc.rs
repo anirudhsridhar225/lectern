@@ -41,7 +41,11 @@ struct Mock {
     st: Arc<Mutex<MockState>>,
 }
 
-async fn token(State(m): State<Mock>, Path(id): Path<String>, Form(f): Form<HashMap<String, String>>) -> (StatusCode, Json<Value>) {
+async fn token(
+    State(m): State<Mock>,
+    Path(id): Path<String>,
+    Form(f): Form<HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
     let mut st = m.st.lock().unwrap();
     st.token_requests.insert(id.clone(), f.clone());
     let secret_ok = match id.as_str() {
@@ -123,7 +127,15 @@ async fn start(h: &Harness, b: &mut Browser, provider: &str, link: bool) -> Star
     }
 }
 
-fn claims(m: &Mock, provider: &str, client_id: &str, sub: &str, email: Option<&str>, verified: Value, nonce: &str) -> Value {
+fn claims(
+    m: &Mock,
+    provider: &str,
+    client_id: &str,
+    sub: &str,
+    email: Option<&str>,
+    verified: Value,
+    nonce: &str,
+) -> Value {
     let now = chrono::Utc::now().timestamp();
     let mut c = json!({
         "iss": format!("{}/{provider}", m.base), "aud": client_id, "sub": sub,
@@ -197,7 +209,9 @@ async fn google_takes_over_unconfirmed_signup(pool: PgPool) {
     assert_eq!(g.user.email.as_deref(), Some("victim@example.com"));
     // The squatter's password no longer works.
     let mut b = Browser::default();
-    let r = h.post_form(Some(&mut b), "/login", &[("email", "victim@example.com"), ("password", "squatter password")]).await;
+    let r = h
+        .post_form(Some(&mut b), "/login", &[("email", "victim@example.com"), ("password", "squatter password")])
+        .await;
     assert!(r.text().contains("match"), "{}", r.text());
 }
 
@@ -216,11 +230,21 @@ async fn bad_id_tokens_are_rejected(pool: PgPool) {
     let mut b = Browser::default();
 
     let s = start(&h, &mut b, "google", false).await;
-    let r = finish(&h, &mut b, &m, "google", &s, claims(&m, "google", "google-client", "x", None, json!(true), "wrong-nonce")).await;
+    let r = finish(
+        &h,
+        &mut b,
+        &m,
+        "google",
+        &s,
+        claims(&m, "google", "google-client", "x", None, json!(true), "wrong-nonce"),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "nonce");
 
     let s = start(&h, &mut b, "google", false).await;
-    let r = finish(&h, &mut b, &m, "google", &s, claims(&m, "google", "someone-else", "x", None, json!(true), &s.nonce)).await;
+    let r =
+        finish(&h, &mut b, &m, "google", &s, claims(&m, "google", "someone-else", "x", None, json!(true), &s.nonce))
+            .await;
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "audience");
 
     let s = start(&h, &mut b, "google", false).await;
@@ -249,7 +273,15 @@ async fn apple_form_post_and_client_secret(pool: PgPool) {
     // Apple sends email_verified as a string.
     m.st.lock().unwrap().codes.insert(
         code.into(),
-        claims(&m, "apple", "com.example.lectern.web", "apple-1", Some("tim@privaterelay.example"), json!("true"), &s.nonce),
+        claims(
+            &m,
+            "apple",
+            "com.example.lectern.web",
+            "apple-1",
+            Some("tim@privaterelay.example"),
+            json!("true"),
+            &s.nonce,
+        ),
     );
     // Cross-site POST from Apple carries no cookies; the server bounces it to a GET.
     let user = r#"{"name":{"firstName":"Tim","lastName":"Apple"}}"#;
@@ -273,12 +305,21 @@ async fn link_and_unlink_from_account_page(pool: PgPool) {
     // Signed-in browser (password account).
     let mut b = Browser::default();
     h.get(&mut b, &h.authorize_url("x")).await;
-    h.post_form(Some(&mut b), "/signup", &[("email", "linker@example.com"), ("password", "correct horse battery")]).await;
+    h.post_form(Some(&mut b), "/signup", &[("email", "linker@example.com"), ("password", "correct horse battery")])
+        .await;
     let link = h.last_link("http://localhost:8787/verify");
     h.get(&mut b, link.trim_start_matches("http://localhost:8787")).await;
 
     let s = start(&h, &mut b, "google", true).await;
-    let r = finish(&h, &mut b, &m, "google", &s, claims(&m, "google", "google-client", "g-link", Some("other@gmail.example"), json!(true), &s.nonce)).await;
+    let r = finish(
+        &h,
+        &mut b,
+        &m,
+        "google",
+        &s,
+        claims(&m, "google", "google-client", "g-link", Some("other@gmail.example"), json!(true), &s.nonce),
+    )
+    .await;
     assert_eq!(r.location.as_deref(), Some("/account"));
     let page = h.get(&mut b, "/account").await.text();
     assert!(page.contains("other@gmail.example") && page.contains("Unlink"), "{page}");
@@ -297,7 +338,15 @@ async fn cannot_unlink_only_sign_in_method(pool: PgPool) {
     let (h, m) = setup(pool).await;
     let mut b = Browser::default();
     let s = start(&h, &mut b, "google", false).await;
-    finish(&h, &mut b, &m, "google", &s, claims(&m, "google", "google-client", "solo", Some("solo@example.com"), json!(true), &s.nonce)).await;
+    finish(
+        &h,
+        &mut b,
+        &m,
+        "google",
+        &s,
+        claims(&m, "google", "google-client", "solo", Some("solo@example.com"), json!(true), &s.nonce),
+    )
+    .await;
     let r = h.post_form(Some(&mut b), "/account/identities/google/delete", &[]).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(r.text().contains("only way to sign in"));

@@ -33,7 +33,13 @@ pub struct AuthzRequest {
     pub exp: i64,
 }
 
-pub fn cookie<'c>(state: &AppState, name: &'c str, value: String, max_age_secs: i64, same_site: SameSite) -> Cookie<'c> {
+pub fn cookie<'c>(
+    state: &AppState,
+    name: &'c str,
+    value: String,
+    max_age_secs: i64,
+    same_site: SameSite,
+) -> Cookie<'c> {
     let mut c = Cookie::new(name, value);
     c.set_http_only(true);
     c.set_path("/");
@@ -93,7 +99,11 @@ pub async fn finish_login(state: &AppState, jar: PrivateCookieJar, user: &User) 
 }
 
 /// Like `finish_login`, but returns where to go instead of redirecting (for fetch() callers).
-pub async fn finish_login_target(state: &AppState, jar: PrivateCookieJar, user: &User) -> anyhow::Result<(PrivateCookieJar, String)> {
+pub async fn finish_login_target(
+    state: &AppState,
+    jar: PrivateCookieJar,
+    user: &User,
+) -> anyhow::Result<(PrivateCookieJar, String)> {
     let jar = set_login(state, jar, user);
     Ok(match authz(&jar) {
         Some(req) => {

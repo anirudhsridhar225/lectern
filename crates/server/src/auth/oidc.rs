@@ -148,7 +148,13 @@ impl Provider {
                 let now = Utc::now().timestamp();
                 let mut h = Header::new(Algorithm::ES256);
                 h.kid = Some(a.key_id.clone());
-                let c = C { iss: &a.team_id, iat: now, exp: now + 300, aud: "https://appleid.apple.com", sub: &a.services_id };
+                let c = C {
+                    iss: &a.team_id,
+                    iat: now,
+                    exp: now + 300,
+                    aud: "https://appleid.apple.com",
+                    sub: &a.services_id,
+                };
                 Ok(jsonwebtoken::encode(&h, &c, &EncodingKey::from_ec_pem(a.private_key.as_bytes())?)?)
             }
         }
@@ -388,13 +394,15 @@ async fn callback(
 }
 
 async fn link(state: &AppState, user_id: Uuid, provider: &str, subject: &str, email: Option<&str>) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO identities(provider, subject, user_id, email) VALUES($1, $2, $3, $4) ON CONFLICT DO NOTHING")
-        .bind(provider)
-        .bind(subject)
-        .bind(user_id)
-        .bind(email)
-        .execute(&state.db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO identities(provider, subject, user_id, email) VALUES($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(provider)
+    .bind(subject)
+    .bind(user_id)
+    .bind(email)
+    .execute(&state.db)
+    .await?;
     Ok(())
 }
 
@@ -420,7 +428,10 @@ mod tests {
 
     #[test]
     fn apple_user_name() {
-        assert_eq!(apple_name(Some(r#"{"name":{"firstName":"Ada","lastName":"Lovelace"}}"#)).as_deref(), Some("Ada Lovelace"));
+        assert_eq!(
+            apple_name(Some(r#"{"name":{"firstName":"Ada","lastName":"Lovelace"}}"#)).as_deref(),
+            Some("Ada Lovelace")
+        );
         assert_eq!(apple_name(Some("{}")), None);
     }
 }

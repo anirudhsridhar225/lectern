@@ -23,7 +23,12 @@ use crate::{
 
 const CHALLENGE_TTL_SECS: f64 = 300.0;
 
-async fn save_challenge<T: Serialize>(state: &AppState, user_id: Option<Uuid>, kind: &str, s: &T) -> anyhow::Result<Uuid> {
+async fn save_challenge<T: Serialize>(
+    state: &AppState,
+    user_id: Option<Uuid>,
+    kind: &str,
+    s: &T,
+) -> anyhow::Result<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO webauthn_challenges(id, user_id, kind, state, expires_at)
@@ -80,7 +85,9 @@ pub async fn login_finish(
     jar: PrivateCookieJar,
     Json(f): Json<LoginFinish>,
 ) -> ApiResult<Response> {
-    let (_, st) = take_challenge(&state, f.challenge_id, "login").await?.ok_or_else(|| bad("Passkey request expired. Try again."))?;
+    let (_, st) = take_challenge(&state, f.challenge_id, "login")
+        .await?
+        .ok_or_else(|| bad("Passkey request expired. Try again."))?;
     let st: DiscoverableAuthentication = serde_json::from_value(st).map_err(anyhow::Error::from)?;
     let (user_id, _) = state
         .webauthn
@@ -116,7 +123,8 @@ async fn me(state: &AppState, jar: &PrivateCookieJar) -> ApiResult<User> {
 
 pub async fn register_start(State(state): State<AppState>, jar: PrivateCookieJar) -> ApiResult<Json<Value>> {
     let user = me(&state, &jar).await?;
-    let existing = user_passkeys(&state, user.id).await?.into_iter().map(|(_, k)| k.cred_id().clone()).collect::<Vec<_>>();
+    let existing =
+        user_passkeys(&state, user.id).await?.into_iter().map(|(_, k)| k.cred_id().clone()).collect::<Vec<_>>();
     let name = user.email.clone().unwrap_or_else(|| user.label());
     let (options, st) = state
         .webauthn
@@ -147,7 +155,8 @@ pub async fn register_finish(
     Json(f): Json<RegisterFinish>,
 ) -> ApiResult<Json<Value>> {
     let user = me(&state, &jar).await?;
-    let (owner, st) = take_challenge(&state, f.challenge_id, "register").await?.ok_or_else(|| bad("Request expired. Try again."))?;
+    let (owner, st) =
+        take_challenge(&state, f.challenge_id, "register").await?.ok_or_else(|| bad("Request expired. Try again."))?;
     if owner != Some(user.id) {
         return Err(ApiError::Unauthorized);
     }
@@ -171,6 +180,10 @@ pub async fn delete(State(state): State<AppState>, jar: PrivateCookieJar, Path(i
     let Some(user) = browser::current_user(&state, &jar).await? else {
         return Ok(Redirect::to("/login").into_response());
     };
-    sqlx::query("DELETE FROM passkeys WHERE id = $1 AND user_id = $2").bind(id).bind(user.id).execute(&state.db).await?;
+    sqlx::query("DELETE FROM passkeys WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user.id)
+        .execute(&state.db)
+        .await?;
     Ok(Redirect::to("/account").into_response())
 }

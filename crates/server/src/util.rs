@@ -32,8 +32,12 @@ mod subtle_eq {
 pub fn normalize_email(s: &str) -> Option<String> {
     let s = s.trim().to_lowercase();
     let (local, domain) = s.split_once('@')?;
-    (!local.is_empty() && domain.contains('.') && !domain.starts_with('.') && s.len() <= 254 && !s.contains(char::is_whitespace))
-        .then_some(s)
+    (!local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && s.len() <= 254
+        && !s.contains(char::is_whitespace))
+    .then_some(s)
 }
 
 pub fn ms(t: chrono::DateTime<chrono::Utc>) -> i64 {

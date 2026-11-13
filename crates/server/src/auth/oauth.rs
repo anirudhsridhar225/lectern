@@ -79,7 +79,9 @@ async fn authorize(
         return Err(WebError::bad_request("This sign-in link has an invalid return address."));
     };
     let app_state = q.state.unwrap_or_default();
-    let fail = |code: &str| Ok(Redirect::to(&redirect_with(&redirect_uri, &[("error", code), ("state", &app_state)])).into_response());
+    let fail = |code: &str| {
+        Ok(Redirect::to(&redirect_with(&redirect_uri, &[("error", code), ("state", &app_state)])).into_response())
+    };
     if q.response_type.as_deref() != Some("code") {
         return fail("unsupported_response_type");
     }
@@ -107,7 +109,11 @@ struct ConsentForm {
     action: String,
 }
 
-async fn consent(State(state): State<AppState>, jar: PrivateCookieJar, Form(f): Form<ConsentForm>) -> WebResult<Response> {
+async fn consent(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Form(f): Form<ConsentForm>,
+) -> WebResult<Response> {
     let Some(req) = browser::authz(&jar) else {
         return Err(WebError::bad_request("This sign-in request expired. Start again from the app."));
     };
@@ -204,7 +210,9 @@ async fn token(State(state): State<AppState>, Form(f): Form<TokenForm>) -> Resul
                 return Ok(oauth_error("invalid_request", "refresh_token is required"));
             };
             match tokens::refresh(&state.db, &rt).await? {
-                tokens::Refresh::Ok { user, session_id, refresh_token } => Ok(token_ok(&state, &user, session_id, refresh_token)?),
+                tokens::Refresh::Ok { user, session_id, refresh_token } => {
+                    Ok(token_ok(&state, &user, session_id, refresh_token)?)
+                }
                 tokens::Refresh::Invalid => Ok(oauth_error("invalid_grant", "session expired or revoked")),
             }
         }
@@ -218,7 +226,10 @@ struct RevokeForm {
 }
 
 /// RFC 7009: always 200, even for unknown tokens.
-async fn revoke(State(state): State<AppState>, Form(f): Form<RevokeForm>) -> Result<StatusCode, crate::error::ApiError> {
+async fn revoke(
+    State(state): State<AppState>,
+    Form(f): Form<RevokeForm>,
+) -> Result<StatusCode, crate::error::ApiError> {
     tokens::revoke_by_refresh(&state.db, &f.token).await?;
     Ok(StatusCode::OK)
 }

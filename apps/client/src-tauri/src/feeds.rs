@@ -115,11 +115,10 @@ pub fn feed_counts(state: State<'_, AppState>) -> Result<Counts> {
         [],
         |r| r.get(0),
     )?;
-    let starred = db.query_row(
-        "SELECT COUNT(*) FROM article_state s JOIN articles a ON a.id=s.id WHERE s.starred=1",
-        [],
-        |r| r.get(0),
-    )?;
+    let starred =
+        db.query_row("SELECT COUNT(*) FROM article_state s JOIN articles a ON a.id=s.id WHERE s.starred=1", [], |r| {
+            r.get(0)
+        })?;
     Ok(Counts { all_unread, starred })
 }
 
@@ -227,7 +226,13 @@ pub fn get_article(state: State<'_, AppState>, id: String) -> Result<Article> {
     )?)
 }
 
-fn write_state(db: &Connection, device: &str, id: &str, read: Option<bool>, starred: Option<bool>) -> rusqlite::Result<()> {
+fn write_state(
+    db: &Connection,
+    device: &str,
+    id: &str,
+    read: Option<bool>,
+    starred: Option<bool>,
+) -> rusqlite::Result<()> {
     let cur: Option<(bool, bool, String)> = db
         .query_row(
             "SELECT COALESCE(s.read,0), COALESCE(s.starred,0), a.feed_id FROM articles a
@@ -252,7 +257,12 @@ fn write_state(db: &Connection, device: &str, id: &str, read: Option<bool>, star
 }
 
 #[tauri::command]
-pub fn set_article_state(state: State<'_, AppState>, id: String, read: Option<bool>, starred: Option<bool>) -> Result<()> {
+pub fn set_article_state(
+    state: State<'_, AppState>,
+    id: String,
+    read: Option<bool>,
+    starred: Option<bool>,
+) -> Result<()> {
     let db = state.db();
     write_state(&db, &state.device_id, &id, read, starred)?;
     Ok(())
@@ -300,12 +310,8 @@ struct ParsedFeed {
 fn parse_feed(bytes: &[u8], feed_url: &str) -> anyhow::Result<ParsedFeed> {
     let feed = feed_rs::parser::Builder::new().base_uri(Some(feed_url)).build().parse(bytes)?;
     let now = now_ms();
-    let site_url = feed
-        .links
-        .iter()
-        .find(|l| l.rel.as_deref() != Some("self"))
-        .map(|l| l.href.clone())
-        .unwrap_or_default();
+    let site_url =
+        feed.links.iter().find(|l| l.rel.as_deref() != Some("self")).map(|l| l.href.clone()).unwrap_or_default();
     let entries = feed
         .entries
         .into_iter()
@@ -322,9 +328,10 @@ fn parse_feed(bytes: &[u8], feed_url: &str) -> anyhow::Result<ParsedFeed> {
                 .iter()
                 .flat_map(|m| {
                     m.thumbnails.iter().map(|t| t.image.uri.clone()).chain(
-                        m.content.iter().filter(|c| {
-                            c.content_type.as_ref().is_some_and(|t| t.to_string().starts_with("image/"))
-                        }).filter_map(|c| c.url.as_ref().map(|u| u.to_string())),
+                        m.content
+                            .iter()
+                            .filter(|c| c.content_type.as_ref().is_some_and(|t| t.to_string().starts_with("image/")))
+                            .filter_map(|c| c.url.as_ref().map(|u| u.to_string())),
                     )
                 })
                 .next()
@@ -341,11 +348,7 @@ fn parse_feed(bytes: &[u8], feed_url: &str) -> anyhow::Result<ParsedFeed> {
             }
         })
         .collect();
-    Ok(ParsedFeed {
-        title: feed.title.map(|t| t.content).unwrap_or_default(),
-        site_url,
-        entries,
-    })
+    Ok(ParsedFeed { title: feed.title.map(|t| t.content).unwrap_or_default(), site_url, entries })
 }
 
 /// Find `<link rel="alternate" type="application/rss+xml" href="...">` in HTML.
@@ -358,7 +361,9 @@ fn discover(html: &str, base: &str) -> Option<String> {
     for m in link.find_iter(html) {
         let tag = m.as_str().to_ascii_lowercase();
         if tag.contains("alternate")
-            && (tag.contains("application/rss+xml") || tag.contains("application/atom+xml") || tag.contains("application/feed+json"))
+            && (tag.contains("application/rss+xml")
+                || tag.contains("application/atom+xml")
+                || tag.contains("application/feed+json"))
         {
             if let Some(h) = href.captures(m.as_str()) {
                 if let Ok(u) = base.join(&h[1]) {
@@ -378,7 +383,11 @@ async fn fetch(http: &reqwest::Client, url: &str) -> anyhow::Result<(String, Vec
 
 fn normalize_url(input: &str) -> String {
     let t = input.trim();
-    if t.contains("://") { t.to_string() } else { format!("https://{t}") }
+    if t.contains("://") {
+        t.to_string()
+    } else {
+        format!("https://{t}")
+    }
 }
 
 fn store_entries(db: &mut Connection, feed_id: &str, entries: &[ParsedEntry]) -> rusqlite::Result<usize> {
@@ -415,8 +424,8 @@ pub async fn add_feed(state: State<'_, AppState>, url: String, folder: Option<St
         Ok(p) => p,
         Err(_) => {
             let html = String::from_utf8_lossy(&bytes);
-            let found = discover(&html, &final_url)
-                .ok_or_else(|| anyhow::anyhow!("No RSS/Atom feed found at {url}"))?;
+            let found =
+                discover(&html, &final_url).ok_or_else(|| anyhow::anyhow!("No RSS/Atom feed found at {url}"))?;
             url = found;
             let (final_url, bytes) = fetch(&state.http, &url).await?;
             parse_feed(&bytes, &final_url)?
@@ -436,7 +445,12 @@ pub async fn add_feed(state: State<'_, AppState>, url: String, folder: Option<St
 }
 
 #[tauri::command]
-pub fn update_feed(state: State<'_, AppState>, id: String, title: Option<String>, folder: Option<String>) -> Result<()> {
+pub fn update_feed(
+    state: State<'_, AppState>,
+    id: String,
+    title: Option<String>,
+    folder: Option<String>,
+) -> Result<()> {
     let db = state.db();
     db.execute(
         "UPDATE feeds SET title=COALESCE(?2,title), folder=COALESCE(?3,folder), updated_at=?4, device_id=?5, dirty=1 WHERE id=?1",
@@ -535,7 +549,9 @@ pub async fn import_opml(state: State<'_, AppState>, opml: String) -> Result<usi
                     _ => unreachable!(),
                 };
                 if e.name().as_ref() != b"outline" {
-                    if is_start { folders.push(None); }
+                    if is_start {
+                        folders.push(None);
+                    }
                     continue;
                 }
                 let mut xml_url = None;
@@ -553,13 +569,17 @@ pub async fn import_opml(state: State<'_, AppState>, opml: String) -> Result<usi
                     Some(u) => {
                         let folder = folders.iter().rev().flatten().next().cloned().unwrap_or_default();
                         found.push((u, title, folder));
-                        if is_start { folders.push(None); }
+                        if is_start {
+                            folders.push(None);
+                        }
                     }
                     None if is_start => folders.push(Some(title)),
                     None => {}
                 }
             }
-            Event::End(_) => { folders.pop(); }
+            Event::End(_) => {
+                folders.pop();
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -585,14 +605,15 @@ fn xml_escape(s: &str) -> String {
 pub fn export_opml(state: State<'_, AppState>) -> Result<String> {
     let db = state.db();
     let mut stmt = db.prepare("SELECT url, title, folder FROM feeds WHERE deleted=0 ORDER BY folder, title")?;
-    let rows: Vec<(String, String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+    let rows: Vec<(String, String, String)> =
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head><title>Lectern subscriptions</title></head>\n<body>\n");
     let mut current: Option<&str> = None;
     for (url, title, folder) in &rows {
         if current != Some(folder.as_str()) {
-            if current.is_some_and(|f| !f.is_empty()) { out.push_str("</outline>\n"); }
+            if current.is_some_and(|f| !f.is_empty()) {
+                out.push_str("</outline>\n");
+            }
             if !folder.is_empty() {
                 out.push_str(&format!("<outline text=\"{0}\" title=\"{0}\">\n", xml_escape(folder)));
             }
@@ -600,10 +621,13 @@ pub fn export_opml(state: State<'_, AppState>) -> Result<String> {
         }
         out.push_str(&format!(
             "  <outline type=\"rss\" text=\"{0}\" title=\"{0}\" xmlUrl=\"{1}\"/>\n",
-            xml_escape(title), xml_escape(url)
+            xml_escape(title),
+            xml_escape(url)
         ));
     }
-    if current.is_some_and(|f| !f.is_empty()) { out.push_str("</outline>\n"); }
+    if current.is_some_and(|f| !f.is_empty()) {
+        out.push_str("</outline>\n");
+    }
     out.push_str("</body>\n</opml>\n");
     Ok(out)
 }

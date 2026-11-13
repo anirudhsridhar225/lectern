@@ -84,13 +84,19 @@ async fn email_token(state: &AppState, user_id: Uuid, purpose: &str, ttl: f64) -
 }
 
 /// Look up a live email token. `consume` deletes it.
-async fn check_email_token(state: &AppState, token: &str, purpose: &str, consume: bool) -> anyhow::Result<Option<Uuid>> {
+async fn check_email_token(
+    state: &AppState,
+    token: &str,
+    purpose: &str,
+    consume: bool,
+) -> anyhow::Result<Option<Uuid>> {
     let sql = if consume {
         "DELETE FROM email_tokens WHERE token_hash = $1 AND purpose = $2 AND expires_at > now() RETURNING user_id"
     } else {
         "SELECT user_id FROM email_tokens WHERE token_hash = $1 AND purpose = $2 AND expires_at > now()"
     };
-    let row: Option<(Uuid,)> = sqlx::query_as(sql).bind(util::hash(token)).bind(purpose).fetch_optional(&state.db).await?;
+    let row: Option<(Uuid,)> =
+        sqlx::query_as(sql).bind(util::hash(token)).bind(purpose).fetch_optional(&state.db).await?;
     Ok(row.map(|r| r.0))
 }
 
@@ -108,7 +114,11 @@ pub struct LoginForm {
     password: String,
 }
 
-pub async fn login(State(state): State<AppState>, jar: PrivateCookieJar, Form(f): Form<LoginForm>) -> WebResult<Response> {
+pub async fn login(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Form(f): Form<LoginForm>,
+) -> WebResult<Response> {
     let email = util::normalize_email(&f.email).unwrap_or_default();
     let user = User::by_email(&state.db, &email).await?;
     let ok = verify_password(f.password, user.as_ref().and_then(|u| u.password_hash.clone())).await?;
@@ -134,7 +144,11 @@ pub struct SignupForm {
     name: String,
 }
 
-pub async fn signup(State(state): State<AppState>, jar: PrivateCookieJar, Form(f): Form<SignupForm>) -> WebResult<Response> {
+pub async fn signup(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Form(f): Form<SignupForm>,
+) -> WebResult<Response> {
     if !state.cfg.allow_signups {
         return Ok(render(&pages::Message::new("Sign-ups are closed", "This server isn't accepting new accounts.")));
     }
@@ -176,7 +190,11 @@ pub struct TokenQuery {
     token: String,
 }
 
-pub async fn verify(State(state): State<AppState>, jar: PrivateCookieJar, Query(q): Query<TokenQuery>) -> WebResult<Response> {
+pub async fn verify(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Query(q): Query<TokenQuery>,
+) -> WebResult<Response> {
     let Some(uid) = check_email_token(&state, &q.token, "verify", true).await? else {
         return Ok(render(&pages::Message::new(
             "Link expired",
@@ -221,7 +239,11 @@ pub struct ResetForm {
     password: String,
 }
 
-pub async fn reset(State(state): State<AppState>, jar: PrivateCookieJar, Form(f): Form<ResetForm>) -> WebResult<Response> {
+pub async fn reset(
+    State(state): State<AppState>,
+    jar: PrivateCookieJar,
+    Form(f): Form<ResetForm>,
+) -> WebResult<Response> {
     if let Some(problem) = password_problem(&f.password) {
         return Ok(render(&pages::Reset { token: f.token, error: Some(problem), min: MIN_PASSWORD }));
     }
