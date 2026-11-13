@@ -1,0 +1,39 @@
+[tools]
+pnpm = "latest"
+
+[env]
+_.file = ".env"
+
+[tasks."db:up"]
+description = "Start Postgres and Mailpit for local development"
+run = "docker compose up -d --wait"
+
+[tasks."db:down"]
+description = "Stop the local dev stack"
+run = "docker compose down"
+
+[tasks."dev:server"]
+description = "Run the sync/auth server against the local dev stack"
+run = "cargo run -p lectern-server"
+
+[tasks.dev]
+description = "Run the desktop app with hot reload"
+dir = "apps/client"
+run = "pnpm tauri dev"
+
+[tasks.test]
+description = "Rust tests (server integration tests need `mise run db:up`) and Svelte type check"
+run = ["cargo test --workspace --exclude lectern", "pnpm -C apps/client check"]
+
+[tasks.lint]
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[tasks."android:build"]
+run = "scripts/android.sh build"
+
+[tasks."android:dev"]
+run = "scripts/android.sh dev"
+
+[tasks."test:browser"]
+description = "Hosted sign-in pages + passkeys in headless Chromium (needs db:up and dev:server running)"
+run = ["node scripts/e2e/hosted-pages.mjs", "node scripts/e2e/passkeys.mjs"]

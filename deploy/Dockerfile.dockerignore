@@ -1,0 +1,5 @@
+# BuildKit uses this for `docker build -f deploy/Dockerfile .`
+*
+!Cargo.toml
+!Cargo.lock
+!crates/

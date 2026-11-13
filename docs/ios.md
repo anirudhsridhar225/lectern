@@ -1,14 +1,14 @@
 # Building Lectern for iOS
 
 `tauri ios init` / `tauri ios build` need macOS with Xcode, so the iOS project
-(`app/src-tauri/gen/apple`) is **not** checked in from the Linux machine. Run
+(`apps/client/src-tauri/gen/apple`) is **not** checked in from the Linux machine. Run
 the steps below once on a Mac.
 
-The relevant config already in `app/src-tauri/tauri.conf.json`:
+The relevant config already in `apps/client/src-tauri/tauri.conf.json`:
 
 - `identifier`: `app.lectern.reader` (becomes the bundle ID)
 - `bundle.iOS.minimumSystemVersion`: `"14.0"`
-- iOS icons are already generated in `app/src-tauri/icons/ios/`
+- iOS icons are already generated in `apps/client/src-tauri/icons/ios/`
 
 ## 1. One-time Mac setup
 
@@ -31,7 +31,7 @@ brew install node
 
 Find your Apple Developer Team ID (Xcode > Settings > Accounts, or
 developer.apple.com > Membership; a free personal team works for running on
-your own device). Add it to `app/src-tauri/tauri.conf.json`:
+your own device). Add it to `apps/client/src-tauri/tauri.conf.json`:
 
 ```json
 "bundle": {
@@ -48,31 +48,31 @@ the file.)
 ## 3. Generate the Xcode project
 
 ```sh
-cd app
-npm install
-npm run tauri ios init
+cd apps/client
+pnpm install
+pnpm tauri ios init
 ```
 
-This creates `app/src-tauri/gen/apple/` (Xcode project + `project.yml`).
+This creates `apps/client/src-tauri/gen/apple/` (Xcode project + `project.yml`).
 Commit it if you want CI builds.
 
 ## 4. Run / build
 
 ```sh
 # Simulator (pick one from `xcrun simctl list devices`)
-npm run tauri ios dev
-npm run tauri ios dev "iPhone 16"
+pnpm tauri ios dev
+pnpm tauri ios dev "iPhone 16"
 
 # A physical device connected by USB (must be in Developer Mode).
 # The dev server must be reachable from the phone, so Tauri uses your LAN IP:
-npm run tauri ios dev --host
+pnpm tauri ios dev --host
 
 # Release build (.ipa in src-tauri/gen/apple/build/arm64/)
-npm run tauri ios build
-npm run tauri ios build --export-method app-store-connect   # for TestFlight
+pnpm tauri ios build
+pnpm tauri ios build --export-method app-store-connect   # for TestFlight
 ```
 
-To open the project in Xcode instead: `npm run tauri ios dev --open`.
+To open the project in Xcode instead: `pnpm tauri ios dev --open`.
 
 ## Notes
 
@@ -90,4 +90,12 @@ To open the project in Xcode instead: `npm run tauri ios dev --open`.
 - **Icon alpha:** the App Store rejects icons with transparency. The source
   icon has rounded transparent corners; if App Store validation complains,
   regenerate with an opaque background:
-  `npx tauri icon src-tauri/icons/source.png --ios-color '#fbf3e4'`.
+  `pnpm tauri icon src-tauri/icons/source.png --ios-color '#fbf3e4'`.
+
+## Sign-in redirect
+
+Signing in returns to the app through the `lectern://auth/callback` deep link
+(`plugins.deep-link` in `tauri.conf.json`). `tauri ios init` adds the
+`lectern` URL scheme to the generated `Info.plist`; if you created the Xcode
+project before that config existed, re-run `pnpm tauri ios init` or add the
+scheme under the target's **Info → URL Types**.

@@ -8,15 +8,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=env.sh
 source "$ROOT/scripts/env.sh"
-cd "$ROOT/app"
-APK_DIR="$ROOT/app/src-tauri/gen/android/app/build/outputs/apk"
+cd "$ROOT/apps/client"
+APK_DIR="$ROOT/apps/client/src-tauri/gen/android/app/build/outputs/apk"
 
 case "${1:-build}" in
-  build)   npx tauri android build --debug --apk --target aarch64
+  build)   pnpm tauri android build --debug --apk --target aarch64
            ls -1 "$APK_DIR"/*/debug/*.apk ;;
-  release) npx tauri android build --apk --target aarch64
+  release) pnpm tauri android build --apk --target aarch64
            ls -1 "$APK_DIR"/*/release/*.apk ;;
   install) adb install -r "$APK_DIR"/universal/debug/app-universal-debug.apk ;;
-  dev)     npx tauri android dev ;;
+  dev)     pnpm tauri android dev ;;
   *) echo "unknown command: $1" >&2; exit 2 ;;
 esac

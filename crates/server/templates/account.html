@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Your account{% endblock %}
+{% block content %}
+<h1>{{ label }}</h1>
+{% if !email.is_empty() %}<p class="hint">{{ email }}</p>{% endif %}
+
+<section>
+  <h2>Passkeys</h2>
+  {% if passkeys.is_empty() %}<p class="hint">Sign in with your fingerprint, face or device PIN instead of a password.</p>{% endif %}
+  <ul class="rows">
+    {% for k in passkeys %}
+    <li><div><strong>{{ k.name }}</strong><span class="hint">Added {{ k.created }} · last used {{ k.last_used }}</span></div>
+      <form method="post" action="/passkey/{{ k.id }}/delete"><button class="btn small ghost" type="submit">Remove</button></form></li>
+    {% endfor %}
+  </ul>
+  <button class="btn" type="button" data-passkey-register hidden>Add a passkey</button>
+  <p class="error" data-passkey-error hidden></p>
+</section>
+
+<section>
+  <h2>Sign-in methods</h2>
+  <ul class="rows">
+    <li><div><strong>Password</strong><span class="hint">{% if has_password %}Set{% else %}Not set{% endif %}</span></div>
+      <a class="btn small ghost" href="/forgot">{% if has_password %}Change{% else %}Set one{% endif %}</a></li>
+    {% for i in identities %}
+    <li><div><strong>{{ i.label }}</strong><span class="hint">{{ i.email }}</span></div>
+      <form method="post" action="/account/identities/{{ i.provider }}/delete"><button class="btn small ghost" type="submit">Unlink</button></form></li>
+    {% endfor %}
+  </ul>
+  {% for p in linkable %}
+  <a class="btn provider {{ p.id }}" href="/auth/{{ p.id }}/start?link=true">Link {{ p.label }}</a>
+  {% endfor %}
+</section>
+
+<section class="row-actions">
+  <form method="post" action="/logout"><button class="btn" type="submit">Sign out of this browser</button></form>
+  <a class="btn danger ghost" href="/account/delete">Delete account…</a>
+</section>
+{% endblock %}
