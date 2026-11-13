@@ -2271,7 +2271,7 @@ dependencies = [
  "keyring",
  "lectern-proto",
  "quick-xml 0.41.0",
- "rand 0.8.8",
+ "rand 0.10.3",
  "regex",
  "reqwest 0.12.28",
  "rusqlite",
