@@ -1,0 +1,64 @@
+# cargo-deny: advisories, licenses, banned/duplicate crates, crate sources.
+# Run locally with `cargo deny check` (or `mise x cargo-deny -- cargo deny check`);
+# CI runs it in .github/workflows/audit.yml.
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Lectern ships desktop (Linux/macOS/Windows) and mobile (Android/iOS) builds.
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+  "aarch64-linux-android",
+  "aarch64-apple-ios",
+]
+all-features = true
+
+[advisories]
+# Unmaintained crates deep in the Tauri/GTK tree are outside our control; only
+# flag the ones we depend on directly.
+unmaintained = "workspace"
+ignore = [
+  # Direct client deps that need breaking upgrades; tracked in #10. Remove when fixed.
+  { id = "RUSTSEC-2026-0459", reason = "rusqlite 0.32 bundles vulnerable SQLite; upgrade tracked in #10" },
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.37; upgrade tracked in #10" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.37; upgrade tracked in #10" },
+]
+
+[licenses]
+# Permissive licenses plus MPL-2.0. Add to this list deliberately, not to silence a failure.
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "Unicode-3.0",
+  "CC0-1.0",
+  "BSL-1.0",
+  "CDLA-Permissive-2.0",
+  # File-level copyleft; fine for an app that doesn't modify them (webauthn-rs, cssparser).
+  "MPL-2.0",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# Workspace crates are unpublished and carry no license field.
+ignore = true
+
+[bans]
+# Tauri pulls several majors of the same crates; report but don't fail on them.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
