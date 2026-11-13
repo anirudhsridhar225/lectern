@@ -58,8 +58,17 @@ only as a "nearby device" discovery hint, never for moving files.
 ## 3. Design
 
 ### Identity and trust
-- Each install has an iroh **ed25519 keypair** (the NodeId), stored like the current
-  device secret.
+- Each install has an iroh **ed25519 keypair** (the NodeId). Whoever holds the private key
+  *is* this device to its peers, so it lives in the OS secret store, never in `lectern.db`
+  (`src-tauri/src/secrets.rs`; the sync-server refresh token moved there too). iroh needs
+  the raw key in-process, so hardware-bound keys aren't an option.
+  - **Linux:** Secret Service only. If no keyring is running, the app shows a blocking
+    screen until one is (decided 2026-11-13). There is no database fallback.
+  - **macOS / Windows:** OS keychain, with the database as a fallback if the keychain refuses.
+  - **iOS:** Keychain with `AfterFirstUnlockThisDeviceOnly`, so the key isn't restored
+    onto another device from a backup.
+  - **Android:** app database for now; phase 3 encrypts it with an Android Keystore key.
+  - Values that older builds wrote to the database move into the store on first read.
 - **Library group** = "my devices". It has a random 32-byte group id + group secret.
   Pairing: device A shows a QR code / copyable ticket `{group secret, A's NodeId + addrs}`;
   B scans it, connects, proves possession of the secret, and both add each other to
@@ -68,6 +77,12 @@ only as a "nearby device" discovery hint, never for moving files.
 - Connections from NodeIds outside `peers` are rejected at the ALPN handler.
 - Revoke = a synced `peer` record with `deleted=1`. Rotating the group secret is a
   follow-up.
+
+- **Changed during phase 1 (2026-11-13):** the ticket carries a **one-time invite token**
+  (10-minute expiry, single use, kept only in memory) instead of a long-lived group secret.
+  The group is defined by the synced `peers` list alone, so a leaked ticket can't be reused.
+  Peer records also carry the peer's last known address as a dialing hint, so devices that
+  learn about a peer second-hand can reach it without mDNS or relays.
 
 ### Sharing with other people (separate from device sync)
 - **Contacts** = NodeIds you've exchanged tickets with. They are never in your group.
