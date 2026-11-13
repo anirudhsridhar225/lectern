@@ -267,3 +267,199 @@ async fn mdns_finds_a_peer_whose_address_changed() {
         d.node.shutdown().await;
     }
 }
+
+// ---- Phase 2: book files (lectern/blob/1) ------------------------------------
+
+const MB: usize = 1024 * 1024;
+
+fn random_bytes(n: usize) -> Vec<u8> {
+    use rand::RngCore;
+    let mut v = vec![0u8; n];
+    rand::thread_rng().fill_bytes(&mut v);
+    v
+}
+
+fn sha(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+impl Device {
+    /// Import a book: file on disk + record, as `import_book` does.
+    fn add_book(&self, bytes: &[u8]) -> String {
+        let id = sha(bytes);
+        self.write_book_file(&id, bytes);
+        self.sql(&format!(
+            "INSERT INTO books(id, kind, title, size, added_at, updated_at, device_id, local)
+             VALUES('{id}','pdf','Book',{},1,{},'x',1)",
+            bytes.len(),
+            crate::db::now_ms()
+        ));
+        id
+    }
+
+    fn write_book_file(&self, id: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(self.store.books_dir()).unwrap();
+        std::fs::write(self.book_path(id), bytes).unwrap();
+    }
+
+    fn book_path(&self, id: &str) -> std::path::PathBuf {
+        crate::library::book_path(self.store.books_dir(), id, "pdf")
+    }
+
+    fn partial_len(&self, id: &str) -> Option<u64> {
+        std::fs::metadata(super::blob::partial_path(self.store.books_dir(), id)).ok().map(|m| m.len())
+    }
+
+    fn is_local(&self, id: &str) -> bool {
+        self.one::<bool>(&format!("SELECT local FROM books WHERE id='{id}'")).unwrap_or(false)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_blob_50mb_transfers_verifies_and_resumes() {
+    blob_transfer(&Mode::Lan).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_blob_50mb_transfers_verifies_and_resumes() {
+    let (map, _url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+    blob_transfer(&Mode::Relay(map)).await;
+}
+
+async fn blob_transfer(mode: &Mode) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let a = Device::new("A", mode).await;
+    let b = Device::new("B", mode).await;
+    b.pair_with(&a).await;
+    let bytes = random_bytes(50 * MB);
+    let id = a.add_book(&bytes);
+    settle(&[&a, &b]).await;
+    assert!(!b.is_local(&id), "record arrives without the file");
+
+    // Interrupted after ~20 MB: the partial file stays, the book isn't marked local.
+    b.node.test_stop_after.store(20 * MB as u64, Relaxed);
+    assert!(b.node.fetch_blob(&id).await.is_err());
+    let partial = b.partial_len(&id).expect("partial kept");
+    assert!(partial >= 20 * MB as u64 && partial < bytes.len() as u64, "{partial}");
+    assert!(!b.is_local(&id) && !b.book_path(&id).exists());
+
+    // The next attempt resumes where it stopped and verifies the whole file.
+    b.node.test_stop_after.store(u64::MAX, Relaxed);
+    let stats = b.node.fetch_blob(&id).await.unwrap();
+    assert_eq!(stats.resumed_from, partial);
+    assert_eq!(stats.resumed_from + stats.received, bytes.len() as u64);
+    assert_eq!(std::fs::read(b.book_path(&id)).unwrap(), bytes);
+    assert!(b.is_local(&id));
+    assert_eq!(b.partial_len(&id), None, "partial renamed into place");
+    assert_eq!(b.node.fetch_blob(&id).await.unwrap(), super::FetchStats::default(), "already here");
+
+    for d in [&a, &b] {
+        d.node.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_blob_tampered_bytes_are_rejected_and_a_good_copy_is_used() {
+    let a = Device::new("A", &Mode::Lan).await;
+    let b = Device::new("B", &Mode::Lan).await;
+    let c = Device::new("C", &Mode::Lan).await;
+    b.pair_with(&a).await;
+    c.pair_with(&a).await;
+
+    let good = random_bytes(MB);
+    let id = a.add_book(&good);
+    // A's copy gets corrupted on disk (or A is lying): same length, one byte off.
+    let mut bad = good.clone();
+    bad[MB / 2] ^= 0xff;
+    a.write_book_file(&id, &bad);
+    settle(&[&a, &b, &c]).await;
+
+    let err = b.node.fetch_blob(&id).await.unwrap_err();
+    assert!(matches!(err, super::BlobError::Tampered { .. }), "{err}");
+    assert!(!b.book_path(&id).exists() && !b.is_local(&id), "bad bytes never land");
+    assert_eq!(b.partial_len(&id), None, "bad partial discarded");
+
+    // C has a good copy: B gets it from C even though A keeps serving garbage.
+    c.write_book_file(&id, &good);
+    c.sql(&format!("UPDATE books SET local=1 WHERE id='{id}'"));
+    b.node.fetch_blob(&id).await.unwrap();
+    assert_eq!(std::fs::read(b.book_path(&id)).unwrap(), good);
+
+    // A corrupt partial left by an earlier interrupted transfer: whichever peer B
+    // resumes from, the bad prefix fails the hash, and B starts over cleanly.
+    std::fs::remove_file(b.book_path(&id)).unwrap();
+    b.sql(&format!("UPDATE books SET local=0 WHERE id='{id}'"));
+    let part = super::blob::partial_path(b.store.books_dir(), &id);
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    let mut bad_prefix = good[..300 * 1024].to_vec();
+    bad_prefix[1000] ^= 0xff;
+    std::fs::write(&part, &bad_prefix).unwrap();
+    let stats = b.node.fetch_blob(&id).await.unwrap();
+    assert_eq!(stats.resumed_from, 0, "restarted from scratch");
+    assert_eq!(std::fs::read(b.book_path(&id)).unwrap(), good);
+
+    for d in [&a, &b, &c] {
+        d.node.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_blob_only_shared_books_are_served() {
+    let a = Device::new("A", &Mode::Lan).await;
+    let b = Device::new("B", &Mode::Lan).await;
+    b.pair_with(&a).await;
+    let shared = a.add_book(&random_bytes(64 * 1024));
+    let private = a.add_book(&random_bytes(64 * 1024));
+    settle(&[&a, &b]).await;
+    scope::set_item_scope(&a.db.lock().unwrap(), KIND_BOOK, &private, scope::LOCAL).unwrap();
+    // B has the record from before it went local; A must still refuse the file.
+    assert!(b.one::<String>(&format!("SELECT id FROM books WHERE id='{private}'")).is_some());
+    assert!(matches!(b.node.fetch_blob(&private).await, Err(super::BlobError::Unavailable)));
+    assert!(!b.node.available_elsewhere(&private).await);
+    assert!(b.node.available_elsewhere(&shared).await);
+
+    // Library category off on A: nothing served.
+    scope::set_kind_enabled(&a.db.lock().unwrap(), KIND_BOOK, false).unwrap();
+    assert!(matches!(b.node.fetch_blob(&shared).await, Err(super::BlobError::Unavailable)));
+    scope::set_kind_enabled(&a.db.lock().unwrap(), KIND_BOOK, true).unwrap();
+    b.node.fetch_blob(&shared).await.unwrap();
+
+    // Ids become file names: anything but 64 hex chars is refused up front.
+    for bad in ["../../etc/passwd", "ABC", &shared.to_uppercase()] {
+        assert!(b.node.fetch_blob(bad).await.is_err(), "{bad}");
+    }
+
+    // A device A doesn't trust gets nothing, even if it trusts A.
+    let c = Device::new("C", &Mode::Lan).await;
+    c.store.add_peer(&a.node.id(), "A").unwrap();
+    c.store.set_peer_addr(&a.node.id(), &serde_json::to_string(&a.node.endpoint().addr()).unwrap()).unwrap();
+    c.sql(&format!("INSERT INTO books(id, kind, added_at, updated_at, device_id) VALUES('{shared}','pdf',1,1,'x')"));
+    assert!(c.node.fetch_blob(&shared).await.is_err());
+    assert!(!c.book_path(&shared).exists());
+
+    for d in [&a, &b, &c] {
+        d.node.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_blob_download_policy() {
+    let a = Device::new("A", &Mode::Lan).await;
+    let b = Device::new("B", &Mode::Lan).await;
+    b.pair_with(&a).await;
+    let id = a.add_book(&random_bytes(256 * 1024));
+    settle(&[&a, &b]).await;
+
+    crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_ON_OPEN).unwrap();
+    assert_eq!(b.node.download_missing().await, 0, "on_open waits for the book to be opened");
+    assert!(!b.is_local(&id));
+    crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_AUTO).unwrap();
+    assert_eq!(b.node.download_missing().await, 1);
+    assert!(b.is_local(&id));
+    assert_eq!(b.node.download_missing().await, 0, "nothing left");
+
+    for d in [&a, &b] {
+        d.node.shutdown().await;
+    }
+}

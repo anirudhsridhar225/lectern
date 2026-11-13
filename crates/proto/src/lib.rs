@@ -64,6 +64,10 @@ pub mod p2p {
     pub const ALPN_SYNC: &[u8] = b"lectern/sync/1";
     /// Pairing with a one-time invite. Open to anyone who holds a valid invite token.
     pub const ALPN_PAIR: &[u8] = b"lectern/pair/1";
+    /// Book files by sha256. Only paired peers; only books the server side shares.
+    pub const ALPN_BLOB: &[u8] = b"lectern/blob/1";
+    /// Largest book file either side transfers.
+    pub const MAX_BLOB: u64 = 2 * 1024 * 1024 * 1024;
     /// Prefix of a pairing ticket string (`lectern1:<base64url JSON Ticket>`).
     pub const TICKET_PREFIX: &str = "lectern1:";
     /// Largest message either side accepts.
@@ -99,6 +103,32 @@ pub mod p2p {
         Pull { since: i64, kinds: Vec<String>, limit: u32 },
         /// I have new changes: pull from me soon. No response body beyond `Ack`.
         Poke,
+    }
+
+    /// `lectern/blob/1` request: the client writes this as JSON and finishes its side.
+    /// The server answers with a u32 big-endian length, a JSON `BlobHeader`, and then
+    /// (for `Ok`, unless `head`) the raw file bytes from `offset` to the end.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct BlobRequest {
+        /// sha256 of the file, lowercase hex (the book id).
+        pub id: String,
+        /// Resume from this byte.
+        pub offset: u64,
+        /// Only report whether the file is here, and its size.
+        #[serde(default)]
+        pub head: bool,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub enum BlobHeader {
+        Ok { size: u64 },
+        NotFound,
+    }
+
+    /// True for a well-formed book id (64 lowercase hex chars). Ids become file names,
+    /// so anything else is refused before it gets near the filesystem.
+    pub fn valid_blob_id(id: &str) -> bool {
+        id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }
 
     #[derive(Debug, Serialize, Deserialize)]
