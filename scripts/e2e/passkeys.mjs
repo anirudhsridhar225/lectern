@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 
-const B = "http://localhost:8787";
+// Server under test; the pipeline runs its own on another port.
+const B = process.env.LECTERN_E2E_URL ?? "http://localhost:8787";
+const linkRe = (path) => new RegExp(`${B.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}/${path}\\?token=[\\w-]+`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const b64u = (buf) => buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 let failures = 0;
@@ -31,13 +33,23 @@ let id = 0; const pending = new Map(); const listeners = [];
 ws.onmessage = (m) => {
   const msg = JSON.parse(m.data);
   if (msg.id && pending.has(msg.id)) { const { res, rej } = pending.get(msg.id); pending.delete(msg.id); msg.error ? rej(new Error(msg.error.message)) : res(msg.result); }
-  else listeners.forEach((l) => l(msg));
+  // Iterate a copy: listeners remove themselves, and splicing mid-forEach skips the next one.
+  else [...listeners].forEach((l) => l(msg));
 };
 const cdp = (method, params = {}) => new Promise((res, rej) => { const i = ++id; pending.set(i, { res, rej }); ws.send(JSON.stringify({ id: i, method, params })); });
 const evaluate = async (expr) => (await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })).result.value;
-const waitLoad = () => new Promise((r) => { const l = (m) => { if (m.method === "Page.loadEventFired") { listeners.splice(listeners.indexOf(l), 1); r(); } }; listeners.push(l); });
-const goto = async (url) => { const p = waitLoad(); await cdp("Page.navigate", { url }); await p; };
-const click = async (sel) => { const p = waitLoad(); await evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`); await p; };
+// Rejects after 15s so a missing load event fails the check instead of hanging the run.
+const waitLoad = (ms = 15000) => new Promise((res, rej) => {
+  const done = () => { clearTimeout(t); const i = listeners.indexOf(l); if (i >= 0) listeners.splice(i, 1); };
+  const l = (m) => { if (m.method === "Page.loadEventFired") { done(); res(); } };
+  const t = setTimeout(() => { done(); rej(new Error(`no page load within ${ms}ms`)); }, ms);
+  listeners.push(l);
+});
+// Start waiting before acting (so a fast load isn't missed); if the action throws,
+// drop the wait so its later timeout isn't an unhandled rejection.
+const acting = async (action) => { const p = waitLoad(); try { await action(); } catch (e) { p.catch(() => {}); throw e; } await p; };
+const goto = (url) => acting(() => cdp("Page.navigate", { url }));
+const click = (sel) => acting(() => evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`));
 
 await cdp("Page.enable");
 await cdp("Runtime.enable");
@@ -57,13 +69,13 @@ await click('form[action="/signup"] button[type=submit]');
 await sleep(500);
 const search = await (await fetch(`http://localhost:8025/api/v1/search?query=to:${email}`)).json();
 const msg = await (await fetch(`http://localhost:8025/api/v1/message/${search.messages[0].ID}`)).json();
-const link = msg.Text.match(/http:\/\/localhost:8787\/verify\?token=[\w-]+/)[0];
+const link = msg.Text.match(linkRe("verify"))[0];
 await goto(link);
 check((await evaluate("location.pathname")) === "/account", "verify link signs the browser in and opens /account");
 
 // --- 2. Register a passkey ------------------------------------------------------
 check(!(await evaluate("document.querySelector('[data-passkey-register]').hidden")), "“Add a passkey” button shown");
-{ const p = waitLoad(); await evaluate("document.querySelector('[data-passkey-register]').click()"); await p; }
+await acting(() => evaluate("document.querySelector('[data-passkey-register]').click()"));
 const creds = (await cdp("WebAuthn.getCredentials", { authenticatorId })).credentials;
 check(creds.length === 1 && creds[0].isResidentCredential, "authenticator holds one discoverable credential");
 check((await evaluate("document.body.innerText")).includes("Test laptop key"), "account page lists the new passkey by name");
@@ -91,7 +103,7 @@ await click('form[action="/logout"] button').catch(() => {});
 await goto(`${B}/logout`).catch(() => {});
 await cdp("Network.clearBrowserCookies").catch(async () => { await cdp("Network.enable"); await cdp("Network.clearBrowserCookies"); });
 await goto(`${B}/login`);
-{ const p = waitLoad(); await evaluate("document.querySelector('[data-passkey-login]').click()"); await p; }
+await acting(() => evaluate("document.querySelector('[data-passkey-login]').click()"));
 check((await evaluate("location.pathname")) === "/account", "second passkey sign-in (no app waiting) lands on /account");
 check((await evaluate("document.body.innerText")).match(/last used \w{3} \d/) !== null, "passkey shows a last-used date");
 await click('form[action^="/passkey/"] button');

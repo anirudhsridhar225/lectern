@@ -1,5 +1,11 @@
 {
   "name": "lectern-workspace",
   "private": true,
-  "packageManager": "pnpm@10.20.0"
+  "packageManager": "pnpm@10.20.0",
+  "scripts": {
+    "prepare": "lefthook install"
+  },
+  "devDependencies": {
+    "lefthook": "^2.2.2"
+  }
 }
