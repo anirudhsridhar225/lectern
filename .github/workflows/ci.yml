@@ -1,0 +1,140 @@
+name: CI
+
+# Every branch push, plus every pull request regardless of base branch, so
+# stacked PRs (e.g. into restructure-monorepo) are checked as well as PRs to main.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  NODE_VERSION: "22"
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install JS dependencies
+        id: install
+        run: pnpm install --frozen-lockfile
+
+      # The checks below run independently once setup succeeds, so one
+      # failure doesn't hide the results of the others.
+      - name: rustfmt
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo fmt --all --check
+
+      - name: svelte-check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm -C apps/client check
+
+      # Also produces apps/client/dist, which tauri::generate_context! needs to compile.
+      - name: Frontend build
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm -C apps/client build
+
+      - name: clippy
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      # Server integration tests create a database per test. Drop this
+      # service once the server crate is retired (docs/plans/p2p-local-first.md).
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: lectern
+          POSTGRES_PASSWORD: lectern
+          POSTGRES_DB: lectern
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lectern"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      DATABASE_URL: postgres://lectern:lectern@localhost:5432/lectern
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      # The client crate is a workspace member; tauri::generate_context! needs apps/client/dist.
+      - name: Frontend build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -C apps/client build
+
+      - name: cargo test
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked 2>&1 | tee test-output.log
+
+      - name: Upload test output
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-output
+          path: test-output.log
+          if-no-files-found: ignore
+          retention-days: 14
