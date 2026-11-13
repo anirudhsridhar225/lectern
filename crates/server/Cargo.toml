@@ -22,7 +22,7 @@ askama = "0.16"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls", "hostname"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation", "conditional-ui"] }
-jsonwebtoken = "9"
+jsonwebtoken = { version = "11", features = ["aws_lc_rs"] }
 argon2 = { version = "0.5", features = ["std"] }
 rand = "0.8"
 sha2 = "0.10"
