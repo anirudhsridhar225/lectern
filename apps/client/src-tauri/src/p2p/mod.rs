@@ -121,17 +121,6 @@ impl Node {
         Self::with_builder(store, builder).await
     }
 
-    /// Loopback only, no relays, no lookups: for tests.
-    #[cfg(test)]
-    pub async fn spawn_local(store: Arc<Store>) -> anyhow::Result<Arc<Self>> {
-        let builder = Endpoint::builder(presets::Minimal)
-            .secret_key(store.secret_key()?)
-            .relay_mode(RelayMode::Disabled)
-            .clear_ip_transports()
-            .bind_addr("127.0.0.1:0")?;
-        Self::with_builder(store, builder).await
-    }
-
     async fn with_builder(store: Arc<Store>, builder: iroh::endpoint::Builder) -> anyhow::Result<Arc<Self>> {
         let endpoint = builder.bind().await?;
         let invites: Invites = Default::default();
