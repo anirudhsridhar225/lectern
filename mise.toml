@@ -21,6 +21,11 @@ description = "Run the desktop app with hot reload"
 dir = "apps/client"
 run = "pnpm tauri dev"
 
+[tasks."dev:site"]
+description = "Run the landing page with hot reload (http://localhost:1430)"
+dir = "apps/site"
+run = "pnpm dev"
+
 [tasks.test]
 description = "Rust tests (server integration tests need `mise run db:up`) and Svelte type check"
 run = ["scripts/cargo-all.sh test --workspace --locked", "pnpm -C apps/client check"]

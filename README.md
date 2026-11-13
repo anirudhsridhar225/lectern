@@ -7,6 +7,7 @@ synced across devices through a self-hostable, multi-user server.
 apps/client/      Tauri v2 app
   src/            Svelte 5 + TypeScript UI (feeds, library, readers, settings)
   src-tauri/      Rust core: SQLite store, feed fetching/parsing, library files, sign-in + sync client
+apps/site/        Landing page (static Vite + Svelte; `mise run dev:site`, deploy apps/site/dist)
 crates/server/    Sync + accounts server (axum + Postgres + content-addressed blob store)
 crates/proto/     Wire types shared by app and server
 deploy/           Server Dockerfile and production compose example
