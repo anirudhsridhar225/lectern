@@ -113,3 +113,69 @@ pub fn device_id(conn: &Connection) -> rusqlite::Result<String> {
     meta_set(conn, "device_id", &id)?;
     Ok(id)
 }
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use std::path::PathBuf;
+
+    /// A unique temp directory, removed on drop.
+    pub struct TempDir(pub PathBuf);
+
+    impl TempDir {
+        pub fn new() -> Self {
+            let p = std::env::temp_dir().join(format!("lectern-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A fresh database with the full schema, in its own temp dir.
+    pub fn temp_db() -> (rusqlite::Connection, TempDir) {
+        let dir = TempDir::new();
+        let conn = super::open(&dir.0.join("lectern.db")).unwrap();
+        (conn, dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::TempDir;
+    use super::*;
+
+    #[test]
+    fn open_is_idempotent_and_keeps_data() {
+        let dir = TempDir::new();
+        let path = dir.0.join("lectern.db");
+        {
+            let conn = open(&path).unwrap();
+            meta_set(&conn, "k", "v1").unwrap();
+            meta_set(&conn, "k", "v2").unwrap();
+        }
+        let conn = open(&path).unwrap();
+        assert_eq!(meta_get(&conn, "k").unwrap().as_deref(), Some("v2"));
+        assert_eq!(meta_get(&conn, "missing").unwrap(), None);
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn device_id_is_generated_once() {
+        let (conn, _dir) = testutil::temp_db();
+        let a = device_id(&conn).unwrap();
+        assert_eq!(a, device_id(&conn).unwrap());
+        assert!(uuid::Uuid::parse_str(&a).is_ok());
+    }
+
+    #[test]
+    fn short_hash_is_stable_and_separates_parts() {
+        assert_eq!(short_hash(&["a", "b"]), short_hash(&["a", "b"]));
+        assert_ne!(short_hash(&["ab", ""]), short_hash(&["a", "b"]));
+        assert_eq!(short_hash(&["x"]).len(), 24);
+    }
+}

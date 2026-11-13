@@ -115,6 +115,11 @@ proxies or rewrites them.
 OAuth endpoints the app signs in through, record sync, and book-file storage.
 It needs Postgres and a data directory for book files.
 
+It is a separate Cargo workspace with its own `Cargo.lock`. Its sqlx dependency
+pins a `libsqlite3-sys` range that can't share a lockfile with the app's rusqlite.
+Build it with `--manifest-path crates/server/Cargo.toml`, or use
+`scripts/cargo-all.sh <cmd>` to run a cargo command in both workspaces.
+
 ### How sign-in works
 
 The app is an OAuth 2.0 public client (authorization code + PKCE, RFC 8252).
@@ -224,8 +229,8 @@ Back up the Postgres volume and the `blobs` volume together.
 ### Without Docker
 
 ```sh
-cargo build --release -p lectern-server
-DATABASE_URL=… LECTERN_PUBLIC_URL=… LECTERN_SECRET=… ./target/release/lectern-server
+cargo build --release --locked --manifest-path crates/server/Cargo.toml
+DATABASE_URL=… LECTERN_PUBLIC_URL=… LECTERN_SECRET=… ./crates/server/target/release/lectern-server
 ```
 
 A systemd unit only needs `ExecStart=/usr/local/bin/lectern-server`, an

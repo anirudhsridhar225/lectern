@@ -14,7 +14,7 @@ run = "docker compose down"
 
 [tasks."dev:server"]
 description = "Run the sync/auth server against the local dev stack"
-run = "cargo run -p lectern-server"
+run = "cargo run --manifest-path crates/server/Cargo.toml"
 
 [tasks.dev]
 description = "Run the desktop app with hot reload"
@@ -23,15 +23,15 @@ run = "pnpm tauri dev"
 
 [tasks.test]
 description = "Rust tests (server integration tests need `mise run db:up`) and Svelte type check"
-run = ["cargo test --workspace --locked", "pnpm -C apps/client check"]
+run = ["scripts/cargo-all.sh test --workspace --locked", "pnpm -C apps/client check"]
 
 [tasks.lint]
 description = "rustfmt check, clippy and svelte-check (what the pre-commit hook runs)"
-run = ["cargo fmt --all --check", "cargo clippy --workspace --all-targets --locked -- -D warnings", "pnpm -C apps/client check"]
+run = ["scripts/cargo-all.sh fmt --all --check", "scripts/cargo-all.sh clippy --workspace --all-targets --locked -- -D warnings", "pnpm -C apps/client check"]
 
 [tasks.fmt]
 description = "Format Rust code"
-run = "cargo fmt --all"
+run = "scripts/cargo-all.sh fmt --all"
 
 [tasks.pipeline]
 description = "Full local pipeline: lint, build, tests, browser e2e (starts the dev stack). Same as pre-push."
