@@ -534,12 +534,20 @@ pub async fn refresh(state: &AppState, feed_id: Option<String>, only_unfetched: 
 
 // ---------- OPML ----------
 
-#[tauri::command]
-pub async fn import_opml(state: State<'_, AppState>, opml: String) -> Result<usize> {
+/// One `<outline xmlUrl=...>` from an OPML file.
+#[derive(Debug, PartialEq)]
+struct OpmlFeed {
+    url: String,
+    title: String,
+    /// Title of the nearest enclosing folder outline ("" at top level).
+    folder: String,
+}
+
+fn parse_opml(opml: &str) -> anyhow::Result<Vec<OpmlFeed>> {
     use quick_xml::events::Event;
-    let mut reader = quick_xml::Reader::from_str(&opml);
+    let mut reader = quick_xml::Reader::from_str(opml);
     let mut folders: Vec<Option<String>> = vec![];
-    let mut found: Vec<(String, String, String)> = vec![];
+    let mut found = vec![];
     loop {
         match reader.read_event()? {
             ev @ (Event::Start(_) | Event::Empty(_)) => {
@@ -566,9 +574,9 @@ pub async fn import_opml(state: State<'_, AppState>, opml: String) -> Result<usi
                     }
                 }
                 match xml_url {
-                    Some(u) => {
+                    Some(url) => {
                         let folder = folders.iter().rev().flatten().next().cloned().unwrap_or_default();
-                        found.push((u, title, folder));
+                        found.push(OpmlFeed { url, title, folder });
                         if is_start {
                             folders.push(None);
                         }
@@ -584,9 +592,15 @@ pub async fn import_opml(state: State<'_, AppState>, opml: String) -> Result<usi
             _ => {}
         }
     }
+    Ok(found)
+}
+
+#[tauri::command]
+pub async fn import_opml(state: State<'_, AppState>, opml: String) -> Result<usize> {
+    let found = parse_opml(&opml)?;
     let db = state.db();
     let now = now_ms();
-    for (u, title, folder) in &found {
+    for OpmlFeed { url: u, title, folder } in &found {
         db.execute(
             "INSERT INTO feeds(id, url, title, folder, updated_at, device_id, deleted, dirty)
              VALUES(?1,?2,?3,?4,?5,?6,0,1)
@@ -630,4 +644,181 @@ pub fn export_opml(state: State<'_, AppState>) -> Result<String> {
     }
     out.push_str("</body>\n</opml>\n");
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::testutil::temp_db;
+
+    fn feed(url: &str, title: &str, folder: &str) -> OpmlFeed {
+        OpmlFeed { url: url.into(), title: title.into(), folder: folder.into() }
+    }
+
+    #[test]
+    fn opml_nested_folders_and_title_fallback() {
+        let opml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head><title>Subs</title></head>
+  <body>
+    <outline xmlUrl="https://top.example/feed" text="Top"/>
+    <outline text="Tech" title="Tech">
+      <outline type="rss" xmlUrl="https://a.example/rss" title="A title" text="A text"/>
+      <outline text="Rust">
+        <outline xmlUrl="https://b.example/atom" text="B"></outline>
+      </outline>
+      <outline xmlUrl="https://c.example/rss" text="C"/>
+    </outline>
+    <outline xmlUrl="https://d.example/rss"/>
+  </body>
+</opml>"#;
+        assert_eq!(
+            parse_opml(opml).unwrap(),
+            vec![
+                feed("https://top.example/feed", "Top", ""),
+                feed("https://a.example/rss", "A title", "Tech"),
+                feed("https://b.example/atom", "B", "Rust"),
+                feed("https://c.example/rss", "C", "Tech"),
+                feed("https://d.example/rss", "", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn opml_unescapes_entities() {
+        let opml = r#"<opml><body><outline text="Q&amp;A &lt;3 &#233;" xmlUrl="https://x.example/?a=1&amp;b=2"/></body></opml>"#;
+        assert_eq!(parse_opml(opml).unwrap(), vec![feed("https://x.example/?a=1&b=2", "Q&A <3 é", "")]);
+    }
+
+    #[test]
+    fn opml_rejects_malformed_xml() {
+        assert!(parse_opml("<opml><body><outline text='x'></body></opml>").is_err());
+    }
+
+    #[test]
+    fn opml_duplicate_attribute_keeps_first() {
+        let opml =
+            r#"<opml><body><outline xmlUrl="https://first.example" xmlUrl="https://second.example"/></body></opml>"#;
+        assert_eq!(parse_opml(opml).unwrap(), vec![feed("https://first.example", "", "")]);
+    }
+
+    #[test]
+    fn opml_many_duplicate_attributes_stays_fast() {
+        // Guard against pathological attribute lists (cf. RUSTSEC-2026-0194).
+        let attrs: String = (0..20_000).map(|i| format!(r#" a{}="x""#, i % 50)).collect();
+        let opml = format!(r#"<opml><body><outline xmlUrl="https://x.example"{attrs}/></body></opml>"#);
+        let t = std::time::Instant::now();
+        assert_eq!(parse_opml(&opml).unwrap().len(), 1);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "took {:?}", t.elapsed());
+    }
+
+    const RSS: &str = r#"<?xml version="1.0"?>
+<rss version="2.0"><channel>
+  <title>Example &amp; Co</title>
+  <link>https://example.com/</link>
+  <item>
+    <title>First</title><link>https://example.com/1</link><guid>g1</guid>
+    <description>&lt;p&gt;Hello&lt;/p&gt;</description>
+    <pubDate>Tue, 10 Nov 2026 12:00:00 GMT</pubDate>
+  </item>
+  <item><title>Second</title><link>https://example.com/2</link><guid>g2</guid></item>
+</channel></rss>"#;
+
+    #[test]
+    fn parses_rss() {
+        let f = parse_feed(RSS.as_bytes(), "https://example.com/feed").unwrap();
+        assert_eq!(f.title, "Example & Co");
+        assert_eq!(f.site_url, "https://example.com/");
+        assert_eq!(f.entries.len(), 2);
+        let e = &f.entries[0];
+        assert_eq!((e.guid.as_str(), e.title.as_str(), e.link.as_str()), ("g1", "First", "https://example.com/1"));
+        assert_eq!(e.summary, "<p>Hello</p>");
+        assert_eq!(e.published, 1_794_312_000_000);
+    }
+
+    #[test]
+    fn parses_atom() {
+        let atom = r#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Atom Example</title>
+  <link rel="self" href="https://a.example/feed.xml"/>
+  <link rel="alternate" href="https://a.example/"/>
+  <id>urn:a</id><updated>2026-11-10T12:00:00Z</updated>
+  <entry>
+    <title type="html">A &amp;amp; B</title><id>urn:a:1</id>
+    <link rel="alternate" href="https://a.example/1"/>
+    <author><name>Ann</name></author>
+    <updated>2026-11-10T12:00:00Z</updated>
+    <content type="html">&lt;b&gt;hi&lt;/b&gt;</content>
+  </entry>
+</feed>"#;
+        let f = parse_feed(atom.as_bytes(), "https://a.example/feed.xml").unwrap();
+        assert_eq!(f.title, "Atom Example");
+        assert_eq!(f.site_url, "https://a.example/");
+        let e = &f.entries[0];
+        assert_eq!((e.guid.as_str(), e.link.as_str(), e.author.as_str()), ("urn:a:1", "https://a.example/1", "Ann"));
+        assert_eq!(e.content, "<b>hi</b>");
+        assert_eq!(e.published, 1_794_312_000_000);
+    }
+
+    #[test]
+    fn store_entries_counts_new_and_changed_only() {
+        let (mut db, _dir) = temp_db();
+        let entries = parse_feed(RSS.as_bytes(), "https://example.com/feed").unwrap().entries;
+        assert_eq!(store_entries(&mut db, "f1", &entries).unwrap(), 2);
+        assert_eq!(store_entries(&mut db, "f1", &entries).unwrap(), 0);
+        let mut changed =
+            parse_feed(RSS.replace("First", "First v2").as_bytes(), "https://example.com/feed").unwrap().entries;
+        changed.truncate(1);
+        assert_eq!(store_entries(&mut db, "f1", &changed).unwrap(), 1);
+        let title: String =
+            db.query_row("SELECT title FROM articles WHERE id=?1", [article_id("f1", "g1")], |r| r.get(0)).unwrap();
+        assert_eq!(title, "First v2");
+    }
+
+    #[test]
+    fn store_entries_retention_keeps_starred() {
+        let (mut db, _dir) = temp_db();
+        let entry = |i: i64| ParsedEntry {
+            guid: format!("g{i}"),
+            title: format!("t{i}"),
+            link: String::new(),
+            author: String::new(),
+            summary: String::new(),
+            content: String::new(),
+            image: String::new(),
+            published: i,
+        };
+        store_entries(&mut db, "f", &[entry(0)]).unwrap();
+        write_state(&db, "dev", &article_id("f", "g0"), None, Some(true)).unwrap();
+        let rest: Vec<_> = (1..=KEEP_PER_FEED + 5).map(entry).collect();
+        store_entries(&mut db, "f", &rest).unwrap();
+        let n: i64 = db.query_row("SELECT COUNT(*) FROM articles WHERE feed_id='f'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, KEEP_PER_FEED + 1, "newest N plus the starred oldest one");
+        let starred_kept: bool =
+            db.query_row("SELECT COUNT(*)=1 FROM articles WHERE id=?1", [article_id("f", "g0")], |r| r.get(0)).unwrap();
+        assert!(starred_kept);
+    }
+
+    #[test]
+    fn write_state_marks_dirty_and_skips_no_ops() {
+        let (mut db, _dir) = temp_db();
+        let entries = parse_feed(RSS.as_bytes(), "https://example.com/feed").unwrap().entries;
+        store_entries(&mut db, "f1", &entries).unwrap();
+        let id = article_id("f1", "g1");
+        let state = |db: &Connection| -> Option<(bool, bool, bool, String)> {
+            db.query_row("SELECT read, starred, dirty, feed_id FROM article_state WHERE id=?1", [&id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()
+            .unwrap()
+        };
+        write_state(&db, "dev", &id, Some(false), None).unwrap();
+        assert_eq!(state(&db), None, "unchanged state writes nothing");
+        write_state(&db, "dev", &id, Some(true), None).unwrap();
+        assert_eq!(state(&db), Some((true, false, true, "f1".into())));
+        write_state(&db, "dev", &id, None, Some(true)).unwrap();
+        assert_eq!(state(&db), Some((true, true, true, "f1".into())));
+        write_state(&db, "dev", "no-such-article", Some(true), None).unwrap();
+    }
 }

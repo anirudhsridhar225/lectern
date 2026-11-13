@@ -299,3 +299,136 @@ pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<Sync
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::testutil::{temp_db, TempDir};
+
+    fn rec(kind: &str, id: &str, updated_at: i64, device: &str, data: serde_json::Value) -> Record {
+        Record { kind: kind.into(), id: id.into(), updated_at, device_id: device.into(), deleted: false, data }
+    }
+
+    fn feed_title(db: &Connection, id: &str) -> String {
+        db.query_row("SELECT title FROM feeds WHERE id=?1", [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn apply_is_last_writer_wins() {
+        let (db, dir) = temp_db();
+        let f = |t: i64, dev: &str, title: &str| rec(KIND_FEED, "f1", t, dev, json!({"url": "u", "title": title}));
+        assert!(apply(&db, &dir.0, &f(10, "b", "v10")).unwrap());
+        assert!(!apply(&db, &dir.0, &f(9, "z", "older")).unwrap());
+        assert!(!apply(&db, &dir.0, &f(10, "a", "same time, lower device")).unwrap());
+        assert_eq!(feed_title(&db, "f1"), "v10");
+        assert!(apply(&db, &dir.0, &f(10, "c", "same time, higher device")).unwrap());
+        assert_eq!(feed_title(&db, "f1"), "same time, higher device");
+        assert!(collect_changes(&db).unwrap().is_empty(), "remote records are not dirty");
+    }
+
+    #[test]
+    fn deleted_feed_drops_its_articles() {
+        let (db, dir) = temp_db();
+        apply(&db, &dir.0, &rec(KIND_FEED, "f1", 1, "d", json!({"url": "u"}))).unwrap();
+        db.execute("INSERT INTO articles(id, feed_id, guid, published, fetched) VALUES('a1','f1','g',0,0)", [])
+            .unwrap();
+        let mut del = rec(KIND_FEED, "f1", 2, "d", json!({}));
+        del.deleted = true;
+        apply(&db, &dir.0, &del).unwrap();
+        let n: i64 = db.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn progress_before_book_survives_the_book_record() {
+        let (db, dir) = temp_db();
+        let progress =
+            rec(KIND_BOOK_PROGRESS, "b1", 5, "d", json!({"progress": 0.5, "location": "loc", "last_opened": 7}));
+        assert!(apply(&db, &dir.0, &progress).unwrap());
+        let hidden: bool = db.query_row("SELECT deleted FROM books WHERE id='b1'", [], |r| r.get(0)).unwrap();
+        assert!(hidden, "stub stays hidden until the book arrives");
+        let book = rec(KIND_BOOK, "b1", 3, "d", json!({"kind": "epub", "title": "T", "size": 42, "added_at": 1}));
+        assert!(apply(&db, &dir.0, &book).unwrap());
+        let row: (String, String, i64, bool, f64, String) = db
+            .query_row("SELECT kind, title, size, deleted, progress, location FROM books WHERE id='b1'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("epub".into(), "T".into(), 42, false, 0.5, "loc".into()));
+    }
+
+    #[test]
+    fn collect_then_clear_dirty_skips_records_changed_mid_sync() {
+        let (db, _dir) = temp_db();
+        db.execute_batch(
+            "INSERT INTO feeds(id, url, title, updated_at, device_id) VALUES('f1','u1','F1',1,'me'),('f2','u2','F2',1,'me');
+             INSERT INTO article_state(id, feed_id, read, starred, updated_at, device_id) VALUES('a1','f1',1,0,1,'me');
+             INSERT INTO books(id, kind, added_at, updated_at, device_id, progress, p_updated_at, p_device_id, p_dirty)
+                 VALUES('b1','pdf',1,1,'me',0.25,2,'me',1);",
+        )
+        .unwrap();
+        let pushed = collect_changes(&db).unwrap();
+        let mut kinds: Vec<_> = pushed.iter().map(|r| r.kind.as_str()).collect();
+        kinds.sort();
+        assert_eq!(kinds, [KIND_ARTICLE_STATE, KIND_BOOK, KIND_BOOK_PROGRESS, KIND_FEED, KIND_FEED]);
+        let state = pushed.iter().find(|r| r.kind == KIND_ARTICLE_STATE).unwrap();
+        assert_eq!(state.data, json!({"feed_id": "f1", "read": true, "starred": false}));
+
+        // f2 is edited locally while the push is in flight.
+        db.execute("UPDATE feeds SET title='F2 edited', updated_at=5 WHERE id='f2'", []).unwrap();
+        clear_dirty(&db, &pushed).unwrap();
+        let left: Vec<String> = collect_changes(&db).unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(left, ["f2"]);
+    }
+
+    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/client-db-rusqlite-0.32.db");
+
+    /// Regenerate with: cargo test -p lectern --lib write_fixture -- --ignored
+    /// Only ever regenerate on the *old* dependency versions; the point is to read a
+    /// file written by an older bundled SQLite.
+    #[test]
+    #[ignore]
+    fn write_fixture() {
+        let _ = std::fs::remove_file(FIXTURE);
+        let db = crate::db::open(std::path::Path::new(FIXTURE)).unwrap();
+        let version: String = db.query_row("SELECT sqlite_version()", [], |r| r.get(0)).unwrap();
+        meta_set(&db, "fixture_sqlite_version", &version).unwrap();
+        meta_set(&db, "device_id", "fixture-device").unwrap();
+        db.execute_batch(
+            "INSERT INTO feeds(id, url, title, folder, updated_at, device_id, dirty)
+                 VALUES('f1','https://example.com/feed','Example ✓','Tech',100,'fixture-device',1);
+             INSERT INTO articles(id, feed_id, guid, title, published, fetched) VALUES('a1','f1','g1','Hello',50,60);
+             INSERT INTO article_state(id, feed_id, read, starred, updated_at, device_id) VALUES('a1','f1',1,1,110,'fixture-device');
+             INSERT INTO books(id, kind, title, author, size, added_at, updated_at, device_id, dirty,
+                               progress, location, last_opened, p_updated_at, p_device_id, p_dirty)
+                 VALUES('b1','epub','Book','Author',1234,10,120,'fixture-device',0,0.75,'epubcfi(/6/4)',130,130,'fixture-device',1);",
+        )
+        .unwrap();
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;").unwrap();
+    }
+
+    #[test]
+    fn reads_a_database_written_by_older_rusqlite() {
+        let dir = TempDir::new();
+        let path = dir.0.join("lectern.db");
+        std::fs::copy(FIXTURE, &path).unwrap();
+        let db = crate::db::open(&path).unwrap();
+        let ok: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(ok, "ok");
+        assert!(meta_get(&db, "fixture_sqlite_version").unwrap().is_some());
+        assert_eq!(crate::db::device_id(&db).unwrap(), "fixture-device");
+        assert_eq!(feed_title(&db, "f1"), "Example ✓");
+
+        let mut changes = collect_changes(&db).unwrap();
+        changes.sort_by(|a, b| a.kind.cmp(&b.kind));
+        let kinds: Vec<_> = changes.iter().map(|r| r.kind.as_str()).collect();
+        assert_eq!(kinds, [KIND_ARTICLE_STATE, KIND_BOOK_PROGRESS, KIND_FEED]);
+        assert_eq!(changes[0].data, json!({"feed_id": "f1", "read": true, "starred": true}));
+        assert_eq!(changes[1].data, json!({"progress": 0.75, "location": "epubcfi(/6/4)", "last_opened": 130}));
+        assert_eq!(changes[2].data["folder"], "Tech");
+
+        // And it stays writable.
+        clear_dirty(&db, &changes).unwrap();
+        assert!(collect_changes(&db).unwrap().is_empty());
+    }
+}
