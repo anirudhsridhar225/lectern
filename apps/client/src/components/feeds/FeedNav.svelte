@@ -100,6 +100,7 @@
     <button class="item" class:active={feedActive(f.id)} onclick={() => selectSource({ kind: "feed", id: f.id })} title={f.last_error ? `Last update failed: ${f.last_error}` : f.title}>
       <span class="ic"><Favicon siteUrl={f.site_url} url={f.url} title={f.title} size={16} /></span>
       <span class="label">{f.title || f.url}</span>
+      {#if f.scope === "local"}<span class="local" title="Kept on this device only"><Icon name="device" size={13} /></span>{/if}
       {#if f.last_error}<span class="err"><Icon name="alert" size={13} /></span>{/if}
       {#if f.unread}<span class="count">{fmt(f.unread)}</span>{/if}
     </button>
@@ -126,6 +127,7 @@
   .item.ghost { pointer-events: none; }
   .ic { display: grid; place-items: center; width: 18px; color: var(--fg-muted); flex: none; }
   .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .local { flex: none; display: inline-flex; color: var(--fg-faint); }
   .count { font-size: 12px; font-weight: 550; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
   .err { color: var(--accent); opacity: .8; display: grid; }
   .chev {

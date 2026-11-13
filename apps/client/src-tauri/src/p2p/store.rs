@@ -33,6 +33,8 @@ pub struct PeerInfo {
     /// Last successful sync with this peer (ms), 0 if never.
     pub last_seen: i64,
     pub last_error: String,
+    /// How the last successful sync reached it: "lan", "direct", "relay", or "" if unknown.
+    pub path: String,
 }
 
 pub struct Page {
@@ -196,7 +198,8 @@ impl Store {
     pub fn peers(&self, me: &str) -> anyhow::Result<Vec<PeerInfo>> {
         let db = self.db();
         let mut stmt = db.prepare(
-            "SELECT p.node_id, p.name, p.added_at, COALESCE(s.last_seen, 0), COALESCE(s.last_error, '')
+            "SELECT p.node_id, p.name, p.added_at, COALESCE(s.last_seen, 0), COALESCE(s.last_error, ''),
+                    COALESCE(s.path, '')
              FROM peers p LEFT JOIN peer_state s ON s.node_id=p.node_id
              WHERE p.deleted=0 AND p.node_id<>?1 ORDER BY p.name COLLATE NOCASE",
         )?;
@@ -207,6 +210,7 @@ impl Store {
                 added_at: r.get(2)?,
                 last_seen: r.get(3)?,
                 last_error: r.get(4)?,
+                path: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -223,6 +227,14 @@ impl Store {
         self.db().execute(
             "INSERT INTO peer_state(node_id, addr) VALUES(?1, ?2) ON CONFLICT(node_id) DO UPDATE SET addr=?2",
             params![node_id, addr],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_peer_path(&self, node_id: &str, path: &str) -> anyhow::Result<()> {
+        self.db().execute(
+            "INSERT INTO peer_state(node_id, path) VALUES(?1, ?2) ON CONFLICT(node_id) DO UPDATE SET path=?2",
+            params![node_id, path],
         )?;
         Ok(())
     }
