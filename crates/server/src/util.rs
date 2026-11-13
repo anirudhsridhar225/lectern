@@ -1,12 +1,12 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rand::RngCore;
+use rand::{rngs::SysRng, TryRng};
 use sha2::{Digest, Sha256};
 
 /// 256-bit random token, base64url (no padding). Used for refresh tokens,
 /// authorization codes and email links. Only its `hash()` is stored.
 pub fn random_token() -> String {
     let mut b = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    SysRng.try_fill_bytes(&mut b).expect("OS random number generator failed");
     URL_SAFE_NO_PAD.encode(b)
 }
 
