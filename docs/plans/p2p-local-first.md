@@ -165,6 +165,11 @@ category settings before `apply`, as defence in depth.
 
 Server crate deletion is its own PR after phase 3.
 
+**Branching (decided 2026-11-13):** `main` stays untouched until every phase is done.
+Each phase (and its CI work) is a PR into the long-lived **`p2p`** integration branch, cut
+from `main`. Stacked PRs are fine within a phase. When all phases are finished, one PR
+merges `p2p` into `main`; merge `main` into `p2p` along the way to keep that final diff small.
+
 ## 5. Guardrails (phase 0 detail)
 - **Lefthook** (root `devDependency`, so `pnpm install` installs the hooks):
   - `pre-commit` (parallel, staged files only where possible): `cargo fmt --check`,
