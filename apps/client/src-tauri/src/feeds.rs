@@ -544,7 +544,7 @@ struct OpmlFeed {
 }
 
 fn parse_opml(opml: &str) -> anyhow::Result<Vec<OpmlFeed>> {
-    use quick_xml::events::Event;
+    use quick_xml::{events::Event, XmlVersion};
     let mut reader = quick_xml::Reader::from_str(opml);
     let mut folders: Vec<Option<String>> = vec![];
     let mut found = vec![];
@@ -565,7 +565,11 @@ fn parse_opml(opml: &str) -> anyhow::Result<Vec<OpmlFeed>> {
                 let mut xml_url = None;
                 let mut title = String::new();
                 for a in e.attributes().flatten() {
-                    let v = a.unescape_value().map(|v| v.to_string()).unwrap_or_default();
+                    // feed-rs enables quick-xml's `encoding` feature, so values go through the decoder.
+                    let v = a
+                        .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
+                        .map(|v| v.to_string())
+                        .unwrap_or_default();
                     match a.key.as_ref() {
                         b"xmlUrl" => xml_url = Some(v),
                         b"title" => title = v,
@@ -688,6 +692,13 @@ mod tests {
     fn opml_unescapes_entities() {
         let opml = r#"<opml><body><outline text="Q&amp;A &lt;3 &#233;" xmlUrl="https://x.example/?a=1&amp;b=2"/></body></opml>"#;
         assert_eq!(parse_opml(opml).unwrap(), vec![feed("https://x.example/?a=1&b=2", "Q&A <3 é", "")]);
+    }
+
+    #[test]
+    fn opml_normalizes_attribute_whitespace() {
+        // XML attribute-value normalization (quick-xml >= 0.38): tab/newline become spaces.
+        let opml = "<opml><body><outline text=\"A\tB\nC\" xmlUrl=\"https://w.example\"/></body></opml>";
+        assert_eq!(parse_opml(opml).unwrap(), vec![feed("https://w.example", "A B C", "")]);
     }
 
     #[test]

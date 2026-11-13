@@ -20,12 +20,7 @@ all-features = true
 # Unmaintained crates deep in the Tauri/GTK tree are outside our control; only
 # flag the ones we depend on directly.
 unmaintained = "workspace"
-ignore = [
-  # Direct client deps that need breaking upgrades; tracked in #10. Remove when fixed.
-  { id = "RUSTSEC-2026-0459", reason = "rusqlite 0.32 bundles vulnerable SQLite; upgrade tracked in #10" },
-  { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.37; upgrade tracked in #10" },
-  { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.37; upgrade tracked in #10" },
-]
+ignore = []
 
 [licenses]
 # Permissive licenses plus MPL-2.0. Add to this list deliberately, not to silence a failure.

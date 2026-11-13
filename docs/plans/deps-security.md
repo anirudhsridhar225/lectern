@@ -1,6 +1,6 @@
 # Clear RustSec advisories: rusqlite + quick-xml (#10)
 
-Status: **approved 2026-11-13, in progress** · worktree `../lectern-deps-security` (branch `deps-security`)
+Status: **approved 2026-11-13, implemented** (see "Outcome" at the end) · worktree `../lectern-deps-security` (branch `deps-security`)
 
 ## Problem
 `cargo deny` flags three advisories in the client crate. `deny.toml` (PR #12) ignores
@@ -14,8 +14,8 @@ them for now.
 ## What the spike found
 I tried the upgrades in this worktree, then reverted them.
 
-1. **quick-xml is easy.** Pin `0.41`. feed-rs 2.4 already uses 0.41, so this also
-   drops the duplicate copy. One line changes: feed-rs turns on quick-xml's `encoding`
+1. **quick-xml is easy.** Pin `0.41`, the version feed-rs 2.4 uses. (Tauri's plist
+   still brings in 0.42, so we go from three copies to two.) One line changes: feed-rs turns on quick-xml's `encoding`
    feature, which removes `Attribute::unescape_value`. The OPML import
    (`feeds.rs:560`) switches to
    `a.decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())`.
@@ -93,3 +93,15 @@ on `ci-audit` and fold the `ci.yml` changes in after #13 merges.
 - Changing how attribute values are decoded could change titles with odd whitespace,
   since `normalized_value` follows XML attribute normalization. The OPML tests pin the
   expected output.
+
+## Outcome
+- Three commits: baseline tests (passing on the old versions), workspace split (no
+  version changes), version bump.
+- rusqlite 0.32 → 0.42 (libsqlite3-sys 0.30.1 → 0.40.0, bundled SQLite 3.46.0 →
+  3.54.1): no code changes. quick-xml 0.37 → 0.41: one call site changed.
+- One intended behaviour change: OPML attribute values now get XML whitespace
+  normalization (tab/newline → space). There's a test for it.
+- `cargo deny check` passes in both workspaces with `ignore = []`, and `pnpm audit`
+  is clean.
+- Tests: 19 client tests, including the rusqlite-0.32 fixture DB and LWW sync; server
+  tests unchanged and passing.
