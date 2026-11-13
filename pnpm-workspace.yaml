@@ -4,3 +4,8 @@ packages:
 allowBuilds:
   core-js: false
   es5-ext: false
+
+overrides:
+  # epubjs 0.3.93 (latest, unmaintained) pins @xmldom/xmldom ^0.7.5, which has
+  # several high-severity advisories. 0.8 keeps the DOMParser/XMLSerializer API.
+  "@xmldom/xmldom": "^0.8.15"
