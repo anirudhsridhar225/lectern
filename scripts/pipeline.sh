@@ -50,11 +50,12 @@ trap cleanup EXIT
 # throwaway data dir, so it never tests (or disturbs) a dev server on :8787.
 e2e() {
   command -v chromium >/dev/null || { echo "chromium not on PATH"; return 1; }
-  cargo build -q -p lectern-server || return 1
+  local server=crates/server/Cargo.toml
+  cargo build -q --locked --manifest-path $server || return 1
   local port url bin
   port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   url="http://localhost:$port"
-  bin="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/lectern-server"
+  bin="$(cargo metadata --format-version 1 --no-deps --manifest-path $server | jq -r .target_directory)/debug/lectern-server"
   work=$(mktemp -d -t lectern-e2e-XXXXXX)
   LECTERN_ADDR="127.0.0.1:$port" LECTERN_PUBLIC_URL="$url" LECTERN_DATA="$work/data" \
     "$bin" >"$work/server.log" 2>&1 &
@@ -75,12 +76,12 @@ e2e() {
 }
 
 stage "install deps"    pnpm install --frozen-lockfile --prefer-offline
-stage "rustfmt"         cargo fmt --all --check
-stage "clippy"          cargo clippy --workspace --all-targets --locked -- -D warnings
+stage "rustfmt"         scripts/cargo-all.sh fmt --all --check
+stage "clippy"          scripts/cargo-all.sh clippy --workspace --all-targets --locked -- -D warnings
 stage "svelte-check"    pnpm -C apps/client check
 stage "frontend build"  pnpm -C apps/client build
 stage "dev stack"       ensure_stack
-stage "rust tests"      cargo test --workspace --locked
+stage "rust tests"      scripts/cargo-all.sh test --workspace --locked
 if ((quick == 0)); then stage "browser e2e" e2e; fi
 
 echo

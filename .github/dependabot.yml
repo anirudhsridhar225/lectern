@@ -4,7 +4,8 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directory: /
+    # Two Cargo workspaces, each with its own lockfile (see Cargo.toml).
+    directories: [/, /crates/server]
     schedule:
       interval: weekly
       day: monday

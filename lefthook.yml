@@ -7,10 +7,10 @@ pre-commit:
   jobs:
     - name: rustfmt
       glob: ["**/*.rs", "rustfmt.toml"]
-      run: cargo fmt --all --check
+      run: scripts/cargo-all.sh fmt --all --check
     - name: clippy
-      glob: ["**/*.rs", "**/Cargo.toml", "Cargo.lock"]
-      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      glob: ["**/*.rs", "**/Cargo.toml", "**/Cargo.lock"]
+      run: scripts/cargo-all.sh clippy --workspace --all-targets --locked -- -D warnings
     - name: svelte-check
       glob: ["apps/client/**/*.{svelte,ts,js}", "apps/client/package.json", "apps/client/tsconfig.json"]
       run: pnpm -C apps/client check

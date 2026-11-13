@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["apps/client/src-tauri", "crates/*"]
+members = ["apps/client/src-tauri", "crates/proto"]
+# The server is its own workspace with its own Cargo.lock: sqlx's sqlite driver pins a
+# libsqlite3-sys range that can't coexist with the client's rusqlite (only one package
+# per lockfile may link `sqlite3`). See docs/plans/deps-security.md.
+exclude = ["crates/server"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
