@@ -44,7 +44,6 @@ const FAKE_CORE = String.raw`(() => {
   const BOOK = "a".repeat(64);
   const s = {
     name: "Test laptop", nodeId: "n-self",
-    net: { lan: true, internet: { mode: "public" } },
     peers: [],
     categories: [["feed", true], ["article_state", true], ["book", true], ["book_progress", true]],
     default_scope: "synced", download_policy: "auto",
@@ -54,7 +53,7 @@ const FAKE_CORE = String.raw`(() => {
   const calls = []; window.__calls = calls; window.__core = s;
   // A second device joins while the pairing code is showing.
   window.__joinFromOtherDevice = () => s.peers.push(
-    { node_id: "n-phone", name: "Pixel 9", added_at: Date.now(), last_seen: Date.now(), last_error: "", path: "lan" });
+    { node_id: "n-phone", name: "Pixel 9", added_at: Date.now(), last_seen: Date.now(), last_error: "" });
   // Code pairing (lectern/pair-code/1): a device nearby with "Pair a device" open.
   s.nearby = [{ node_id: "n-tablet", name: "Galaxy Tab" }];
   s.pairingOpen = false; s.decisions = [];
@@ -64,11 +63,11 @@ const FAKE_CORE = String.raw`(() => {
   // Someone on the network picks this device while "Pair a device" is open.
   window.__hostRequest = () => window.__emit("p2p-pair", { type: "code", session: 7, name: "Galaxy Tab", code: "482 913", host: true });
   window.__pairDone = (session, name, error = null) => {
-    if (!error) s.peers.push({ node_id: "n-" + session, name, added_at: Date.now(), last_seen: Date.now(), last_error: "", path: "lan" });
+    if (!error) s.peers.push({ node_id: "n-" + session, name, added_at: Date.now(), last_seen: Date.now(), last_error: "" });
     window.__emit("p2p-pair", { type: "done", session, name, error });
   };
   const fail = (m) => { throw m; };
-  const status = () => ({ node_id: s.nodeId, name: s.name, net: s.net, peers: s.peers });
+  const status = () => ({ node_id: s.nodeId, name: s.name, peers: s.peers });
   const handlers = {
     secret_store_status: () => ({ available: true, detail: "", os: "linux" }),
     list_feeds: () => [], feed_counts: () => ({ all_unread: 0, starred: 0 }), list_articles: () => [],
@@ -82,7 +81,7 @@ const FAKE_CORE = String.raw`(() => {
     }),
     p2p_pair: ({ ticket }) => {
       if (!ticket.startsWith("lectern1:")) fail("Not a Lectern pairing ticket");
-      s.peers.push({ node_id: "n-desk", name: "Desktop", added_at: Date.now(), last_seen: Date.now(), last_error: "", path: "relay" });
+      s.peers.push({ node_id: "n-desk", name: "Desktop", added_at: Date.now(), last_seen: Date.now(), last_error: "" });
       return "Desktop";
     },
     p2p_set_pairing_open: ({ open }) => { s.pairingOpen = open; },
@@ -92,15 +91,15 @@ const FAKE_CORE = String.raw`(() => {
       return { session: 9, name: d.name, code: "105 774" };
     },
     p2p_pair_decide: ({ session, accept }) => { s.decisions.push({ session, accept }); return true; },
-    p2p_sync_now: () => (s.peers.length ? { pulled: 0, peers_ok: s.peers.length, peers_failed: 0, downloaded: 0 } : null),
+    // A device can be out of reach: its error shows on the row and in the toast.
+    p2p_sync_now: () => {
+      if (!s.peers.length) return null;
+      s.peers = s.peers.map((p) => ({ ...p, last_seen: Date.now(), last_error: s.unreachable === p.node_id ? "timed out connecting" : "" }));
+      const failed = s.peers.filter((p) => p.last_error).length;
+      return { pulled: 1, peers_ok: s.peers.length - failed, peers_failed: failed, downloaded: 0 };
+    },
     p2p_revoke: ({ nodeId }) => { s.peers = s.peers.filter((p) => p.node_id !== nodeId); },
     p2p_set_device_name: ({ name }) => { s.name = name; },
-    p2p_set_net: ({ net }) => {
-      const m = net?.internet?.mode;
-      if (typeof net?.lan !== "boolean" || !["public", "custom", "off"].includes(m)) fail("bad NetConfig");
-      if (m === "custom" && !/^https?:\/\//.test(net.internet.url)) fail("invalid relay URL");
-      s.net = net;
-    },
     get_sync_settings: () => ({ categories: s.categories, default_scope: s.default_scope, download_policy: s.download_policy }),
     set_sync_category: ({ kind, enabled }) => { s.categories = s.categories.map(([k, v]) => [k, k === kind ? enabled : v]); },
     set_default_scope: ({ scope }) => { s.default_scope = scope; },
@@ -223,7 +222,7 @@ await evaluate("window.__pairDone(7, 'Galaxy Tab')");
 check(await until("!document.querySelector('.qr') && !" + hasText("482 913")), "dialog closes once both confirmed");
 check(await until(hasText("Paired with Galaxy Tab")), "toast names the paired device");
 check(await until("window.__core.pairingOpen === false"), "closing the dialog stops advertising");
-check(await until(hasText("Syncs directly with 1 other device")), "code-paired device is listed");
+check(await until(hasText("Paired with 1 other device")), "code-paired device is listed");
 
 // Pairing with a key: start over unpaired.
 await evaluate("window.__core.peers = []; window.__emit('p2p-synced', { pulled: 0, peers_ok: 0, peers_failed: 0, downloaded: 0 })");
@@ -233,8 +232,7 @@ await until("document.querySelector('.qr svg[data-test=qr]')");
 await evaluate("window.__joinFromOtherDevice()");
 check(await until("!document.querySelector('.qr')", 6000), "dialog closes when the other device joins");
 check(await until(hasText("Paired with Pixel 9")), "toast names the device that joined");
-check(await until(hasText("Same network")), "peer shows its path (LAN)");
-check(await until(hasText("Syncs directly with 1 other device")), "summary counts paired devices");
+check(await until(hasText("Paired with 1 other device")), "summary counts paired devices");
 
 // Rename this device.
 await clickButton("Rename");
@@ -276,21 +274,19 @@ check(await until(hasText("Not a Lectern pairing ticket")), "bad pairing code sh
 await type("#join-form textarea", "lectern1:abc");
 await evaluate("document.querySelector('button[form=join-form]').click()");
 check(same(await lastCall("p2p_pair"), { ticket: "lectern1:abc" }), "pair sends p2p_pair {ticket}");
-check(await until(hasText("Via relay")), "second peer shows Via relay");
+check(await until(hasText("Desktop")), "second peer is listed");
 
-// Network settings.
-await clickButton("Off", ".net");
-check(same(await lastCall("p2p_set_net"), { net: { lan: true, internet: { mode: "off" } } }), "Internet Off sends LAN-only NetConfig");
-check(await until(hasText("devices only sync on the same network")), "Off explains LAN-only");
-await clickButton("Own relay", ".net");
-await until("document.querySelector('.relay input')");
-await type(".relay input", "https://relay.example.com");
-await clickButton("Use this relay");
-check(same(await lastCall("p2p_set_net"), { net: { lan: true, internet: { mode: "custom", url: "https://relay.example.com" } } }), "own relay sends custom NetConfig");
-check(await until(hasText("relay.example.com")), "own relay URL shows");
-await evaluate("document.querySelector('.net [role=switch]').click()");
-check(same(await lastCall("p2p_set_net"), { net: { lan: false, internet: { mode: "custom", url: "https://relay.example.com" } } }), "LAN switch sends lan:false");
-check(await until("document.querySelector('.net [role=switch]').getAttribute('aria-checked') === 'false'"), "LAN switch shows off");
+// Sync is up to the user: one button, and it says how it went.
+check(await evaluate(`[...document.querySelectorAll('button.btn-primary')].some((b) => b.innerText.includes('Sync now'))`), "Sync now is the main action once paired");
+check(!(await evaluate(hasText("relay"))) && !(await evaluate(hasText("Internet"))), "no relay or Internet settings");
+await clickButton("Sync now");
+check(await until("window.__calls.some((c) => c.cmd === 'p2p_sync_now')"), "Sync now sends p2p_sync_now");
+check(await until(hasText("Synced")), "a good sync says Synced");
+await evaluate("window.__core.unreachable = 'n-desk'");
+await clickButton("Sync now");
+check(await until(hasText("1 device was out of reach")), "an unreachable device is called out");
+check(await until(hasText("Last attempt failed: timed out connecting")), "and its row shows why");
+await evaluate("window.__core.unreachable = null");
 
 // What syncs.
 await evaluate(`document.querySelector('[role=switch][aria-label="Reading progress"]').click()`);

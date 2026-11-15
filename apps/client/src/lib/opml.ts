@@ -3,7 +3,6 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { api } from "./api";
 import { loadFeeds, refresh } from "./feeds.svelte";
-import { scheduleSync } from "./sync";
 import { toast } from "./ui.svelte";
 import { errMsg } from "./util";
 
@@ -20,7 +19,6 @@ export async function importOpmlFlow() {
     const n = await api.importOpml(text);
     toast(n ? `Imported ${n} feed${n > 1 ? "s" : ""}` : "No new feeds found in that file", "success");
     await loadFeeds();
-    scheduleSync();
     if (n) refresh(undefined, true);
   } catch (e) {
     toast(`Import failed: ${errMsg(e)}`, "error");

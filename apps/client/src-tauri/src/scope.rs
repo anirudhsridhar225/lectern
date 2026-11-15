@@ -36,7 +36,8 @@ pub fn download_policy(db: &Connection) -> rusqlite::Result<&'static str> {
         Some(DOWNLOAD_AUTO) => DOWNLOAD_AUTO,
         Some(DOWNLOAD_ON_OPEN) => DOWNLOAD_ON_OPEN,
         Some(DOWNLOAD_NEVER) => DOWNLOAD_NEVER,
-        _ if cfg!(any(target_os = "android", target_os = "ios")) => DOWNLOAD_ON_OPEN,
+        // Syncing is something the user does on purpose, on the same network: bring the
+        // files along so the book is there afterwards, also on phones.
         _ => DOWNLOAD_AUTO,
     })
 }
@@ -161,10 +162,8 @@ pub async fn set_sync_category(state: State<'_, AppState>, kind: String, enabled
         Some(n) => Some(n.sync_lock.lock().await),
         None => None,
     };
+    // Takes effect at the next sync.
     set_kind_enabled(&state.db(), &kind, enabled)?;
-    if let Some(n) = &node {
-        n.wake();
-    }
     Ok(())
 }
 

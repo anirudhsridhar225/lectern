@@ -15,7 +15,7 @@
   import { nav, applyTheme, dataVersion, type Section } from "./lib/nav.svelte";
   import { media } from "./lib/ui.svelte";
   import { feeds, loadFeeds, refresh, view } from "./lib/feeds.svelte";
-  import { syncNow, startSync, stopSync } from "./lib/sync";
+  import { startSync, stopSync } from "./lib/sync";
   import KeyringGate from "./components/common/KeyringGate.svelte";
   import { api, type SecretStoreStatus } from "./lib/api";
 
@@ -28,10 +28,8 @@
     if (started) return;
     started = true;
     loadFeeds();
-    (async () => {
-      try { await syncNow(); } catch { /* shown in Settings */ }
-      await refresh(undefined, true);
-    })();
+    refresh(undefined, true);
+    // Listens for results only; syncing is up to the user (Settings → Devices → Sync now).
     startSync();
   }
 

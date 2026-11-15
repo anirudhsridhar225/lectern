@@ -32,9 +32,9 @@ use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use lectern_proto::p2p::{CodePairMsg, ALPN_PAIR_CODE, PAIRING_USER_DATA_PREFIX};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tokio::sync::{broadcast, oneshot, Notify};
+use tokio::sync::{broadcast, oneshot};
 
-use super::Store;
+use super::{PullQueue, Store};
 
 /// How long each user has to compare the codes.
 const CONFIRM_TTL: Duration = Duration::from_secs(2 * 60);
@@ -78,7 +78,8 @@ pub struct CodePairing {
     /// This device's endpoint id.
     me: EndpointId,
     store: Arc<Store>,
-    wake: Arc<Notify>,
+    /// The host pulls from a device once it has paired with it.
+    pulls: PullQueue,
     /// The host has "Pair a device" open.
     open: AtomicBool,
     /// The host is in a session already: one at a time.
@@ -91,11 +92,11 @@ pub struct CodePairing {
 }
 
 impl CodePairing {
-    pub fn new(me: EndpointId, store: Arc<Store>, wake: Arc<Notify>) -> Arc<Self> {
+    pub(super) fn new(me: EndpointId, store: Arc<Store>, pulls: PullQueue) -> Arc<Self> {
         Arc::new(Self {
             me,
             store,
-            wake,
+            pulls,
             open: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             next_session: AtomicU64::new(1),
@@ -320,7 +321,7 @@ impl CodePairing {
         };
         self.emit(PairEvent::Done { session, name, error: result.as_ref().err().map(|e| format!("{e:#}")) });
         if result.is_ok() {
-            self.wake.notify_one();
+            self.pulls.push(remote.to_string());
         }
         result
     }
@@ -376,10 +377,8 @@ impl CodePairing {
 
     fn add(&self, id: &EndpointId, name: &str, addr: Option<&EndpointAddr>) -> anyhow::Result<()> {
         let id_s = id.to_string();
-        self.store.add_peer(&id_s, name)?;
-        if let Some(addr) = addr {
-            self.store.set_peer_addr(&id_s, &serde_json::to_string(addr)?)?;
-        }
+        let addr = addr.map(serde_json::to_string).transpose()?;
+        self.store.add_peer_at(&id_s, name, addr.as_deref())?;
         Ok(())
     }
 }

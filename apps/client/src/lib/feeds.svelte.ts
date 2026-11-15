@@ -1,7 +1,6 @@
 // RSS state shared by the sidebar (App), the article list and the article view.
 import { api, type ArticleSummary, type Feed } from "./api";
 import { nav } from "./nav.svelte";
-import { scheduleSync } from "./sync";
 import { toast } from "./ui.svelte";
 import { errMsg } from "./util";
 
@@ -136,14 +135,12 @@ export async function refresh(feedId?: string, quiet = false) {
 export async function addFeed(url: string, folder?: string) {
   const id = await api.addFeed(url, folder || undefined);
   await loadFeeds();
-  scheduleSync();
   return id;
 }
 
 export async function updateFeed(feed: Feed, title: string, folder: string) {
   await api.updateFeed(feed.id, title, folder);
   await loadFeeds();
-  scheduleSync();
 }
 
 export async function removeFeed(feed: Feed) {
@@ -151,7 +148,6 @@ export async function removeFeed(feed: Feed) {
   if (view.source.kind === "feed" && view.source.id === feed.id) selectSource({ kind: "all" });
   await loadFeeds();
   articles.version++;
-  scheduleSync();
 }
 
 // ---------- articles ----------
@@ -217,7 +213,6 @@ export async function setRead(id: string, feedId: string, read: boolean, wasRead
   if (view.filter === "unread") read ? readSinceLoad.add(id) : readSinceLoad.delete(id);
   try {
     await api.setArticleState(id, { read });
-    scheduleSync();
   } catch (e) {
     if (item) item.read = !read;
     if (prev !== undefined) adjustUnread(feedId, read ? 1 : -1);
@@ -231,7 +226,6 @@ export async function setStarred(id: string, starred: boolean) {
   feeds.starred = Math.max(0, feeds.starred + (starred ? 1 : -1));
   try {
     await api.setArticleState(id, { starred });
-    scheduleSync();
   } catch (e) {
     if (item) item.starred = !starred;
     feeds.starred = Math.max(0, feeds.starred + (starred ? -1 : 1));
@@ -248,7 +242,6 @@ export async function markAllRead() {
     );
     for (const a of articles.items) a.read = true;
     await loadFeeds();
-    scheduleSync();
     toast(n ? `Marked ${n} article${n > 1 ? "s" : ""} as read` : "Nothing unread here", "success");
   } catch (e) {
     toast(`Couldn't mark as read: ${errMsg(e)}`, "error");

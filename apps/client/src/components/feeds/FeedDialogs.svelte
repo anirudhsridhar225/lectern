@@ -10,7 +10,6 @@
     feedUI, folderNames, addFeed, updateFeed, removeFeed, refresh, selectSource, loadFeeds, articles,
   } from "../../lib/feeds.svelte";
   import { importOpmlFlow } from "../../lib/opml";
-  import { scheduleSync } from "../../lib/sync";
   import { toast, confirmDialog } from "../../lib/ui.svelte";
   import { errMsg } from "../../lib/util";
 
@@ -126,7 +125,6 @@
       const n = await api.markAllRead(f.id);
       await loadFeeds();
       articles.version++;
-      scheduleSync();
       toast(n ? `Marked ${n} as read` : "Nothing unread", "success");
     } catch (err) {
       toast(errMsg(err), "error");

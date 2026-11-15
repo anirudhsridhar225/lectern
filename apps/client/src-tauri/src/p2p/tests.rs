@@ -3,12 +3,13 @@
 //!
 //! Test names start with the network path they exercise, so CI can run each path as its
 //! own check (`.github/workflows/e2e.yml`):
-//! - `lan_`: relays off, direct loopback addresses (what pairing tickets carry).
-//! - `relay_`: no IP transports at all, so every byte goes through a local `iroh-relay`.
-//! - `mdns_`: relays off, a peer's address changes, and only mDNS can find it again.
+//! - `lan_`: direct loopback addresses (what pairing tickets carry).
+//! - `mdns_`: peers found with mDNS (code pairing, and a peer whose address changed).
+//!
+//! There are no relays: Lectern syncs on the local network only.
 use std::sync::{Arc, Mutex};
 
-use iroh::{endpoint::presets, Endpoint, RelayMap, RelayMode};
+use iroh::{endpoint::presets, Endpoint, RelayMode};
 use lectern_proto::*;
 use rusqlite::Connection;
 
@@ -18,7 +19,6 @@ use crate::{db::testutil::TempDir, scope};
 #[derive(Clone)]
 enum Mode {
     Lan,
-    Relay(RelayMap),
     Mdns,
 }
 
@@ -26,11 +26,6 @@ async fn spawn(store: Arc<Store>, mode: &Mode) -> Arc<Node> {
     let builder = Endpoint::builder(presets::Minimal).secret_key(store.secret_key().unwrap());
     let builder = match mode {
         Mode::Lan => builder.relay_mode(RelayMode::Disabled).clear_ip_transports().bind_addr("127.0.0.1:0").unwrap(),
-        Mode::Relay(map) => builder
-            .relay_mode(RelayMode::Custom(map.clone()))
-            // The test relay uses a self-signed certificate.
-            .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
-            .clear_ip_transports(),
         Mode::Mdns => builder.relay_mode(RelayMode::Disabled),
     };
     let mdns = match mode {
@@ -44,15 +39,6 @@ async fn spawn(store: Arc<Store>, mode: &Mode) -> Arc<Node> {
         None => builder,
     };
     let node = Node::with_builder(store, builder, mdns).await.unwrap();
-    if let Mode::Relay(_) = mode {
-        // Tickets must carry the home relay, so wait until it's connected.
-        tokio::time::timeout(std::time::Duration::from_secs(20), node.endpoint().online())
-            .await
-            .expect("never connected to the test relay");
-        let addr = node.endpoint().addr();
-        assert_eq!(addr.ip_addrs().count(), 0, "relay-only node advertises direct addresses: {addr:?}");
-        assert!(addr.relay_urls().next().is_some(), "{addr:?}");
-    }
     node
 }
 
@@ -102,7 +88,15 @@ impl Device {
 
     async fn sync(&self) {
         let report = self.node.sync_all().await.unwrap();
-        assert_eq!(report.peers_failed, 0, "{report:?}");
+        let errors: Vec<_> = self
+            .store
+            .peers(&self.node.id())
+            .unwrap()
+            .into_iter()
+            .map(|p| p.last_error)
+            .filter(|e| !e.is_empty())
+            .collect();
+        assert_eq!(report.peers_failed, 0, "{report:?} {errors:?}");
     }
 }
 
@@ -127,12 +121,6 @@ async fn lan_three_devices_converge_and_respect_selective_sync() {
     three_devices(&Mode::Lan).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn relay_three_devices_converge_and_respect_selective_sync() {
-    let (map, _url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
-    three_devices(&Mode::Relay(map)).await;
-}
-
 async fn three_devices(mode: &Mode) {
     let a = Device::new("A", mode).await;
     let b = Device::new("B", mode).await;
@@ -150,17 +138,6 @@ async fn three_devices(mode: &Mode) {
     };
     assert_eq!(names(&a), ["B", "C"]);
     assert_eq!(names(&c), ["A", "B"]);
-
-    // Each device records how it reached its peers (shown as LAN / Direct / Relayed).
-    let expected = match mode {
-        Mode::Relay(_) => "relay",
-        _ => "lan",
-    };
-    for d in [&a, &b, &c] {
-        for p in d.node.store().peers(&d.node.id()).unwrap() {
-            assert_eq!(p.path, expected, "{} → {}", d.node.id(), p.name);
-        }
-    }
 
     // Add / edit, relayed A → B → C.
     add_feed(&a, "f1", "Feed one", 10);
@@ -282,6 +259,67 @@ async fn mdns_finds_a_peer_whose_address_changed() {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     assert_eq!(a.feed_title("f1").as_deref(), Some("From B"));
+    for d in [&a, &b] {
+        d.node.shutdown().await;
+    }
+}
+
+// ---- The whole flow, as a user does it ----------------------------------------
+
+/// Reading progress on this device, `None` until any has arrived.
+fn progress(d: &Device, id: &str) -> Option<f64> {
+    d.one(&format!("SELECT progress FROM books WHERE id='{id}' AND p_updated_at > 0"))
+}
+
+fn read_to(d: &Device, id: &str, p: f64) {
+    d.sql(&format!(
+        "UPDATE books SET progress={p}, location='loc', p_updated_at={}, p_device_id='{}' WHERE id='{id}'",
+        crate::db::now_ms(),
+        d.node.id()
+    ));
+}
+
+/// Import a book on A and read it; pair B; keep reading on A. Nothing moves until
+/// someone taps Sync, and one tap brings the book, its file and the progress across,
+/// and A gets B's changes back in the same round.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_book_and_progress_arrive_when_the_user_syncs_and_not_before() {
+    let a = Device::new("Laptop", &Mode::Lan).await;
+    let b = Device::new("Phone", &Mode::Lan).await;
+    let bytes = random_bytes(3 * MB);
+    let id = a.add_book(&bytes);
+    read_to(&a, &id, 0.25);
+
+    // Pairing syncs once, files included.
+    b.pair_with(&a).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while progress(&b, &id).is_none() {
+        assert!(std::time::Instant::now() < deadline, "pairing didn't sync the book");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    b.node.sync_now().await.unwrap();
+    assert_eq!(std::fs::read(b.book_path(&id)).unwrap(), bytes, "the file came with the sync");
+    assert!(b.is_local(&id));
+
+    // Keep reading on A, and add a feed on B. Nothing syncs on its own.
+    read_to(&a, &id, 0.6);
+    add_feed(&b, "f-phone", "Added on the phone", crate::db::now_ms());
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(progress(&b, &id), Some(0.25));
+    assert_eq!(a.feed_title("f-phone"), None);
+
+    // One tap of Sync on B: B gets A's progress, and A pulls B's feed back.
+    let mut a_synced = a.node.sync_events();
+    let report = b.node.sync_now().await.unwrap();
+    assert_eq!(report.peers_failed, 0, "{report:?}");
+    assert_eq!(progress(&b, &id), Some(0.6));
+    let back = tokio::time::timeout(std::time::Duration::from_secs(10), a_synced.recv()).await.unwrap().unwrap();
+    assert!(back.pulled > 0, "{back:?}");
+    assert_eq!(a.feed_title("f-phone").as_deref(), Some("Added on the phone"));
+
+    // The pull-back doesn't bounce: B isn't asked to sync again.
+    let mut b_synced = b.node.sync_events();
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(2), b_synced.recv()).await.is_err());
     for d in [&a, &b] {
         d.node.shutdown().await;
     }
@@ -467,12 +505,6 @@ async fn lan_blob_50mb_transfers_verifies_and_resumes() {
     blob_transfer(&Mode::Lan).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn relay_blob_50mb_transfers_verifies_and_resumes() {
-    let (map, _url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
-    blob_transfer(&Mode::Relay(map)).await;
-}
-
 async fn blob_transfer(mode: &Mode) {
     use std::sync::atomic::Ordering::Relaxed;
     let a = Device::new("A", mode).await;
@@ -554,6 +586,8 @@ async fn lan_blob_tampered_bytes_are_rejected_and_a_good_copy_is_used() {
 async fn lan_blob_only_shared_books_are_served() {
     let a = Device::new("A", &Mode::Lan).await;
     let b = Device::new("B", &Mode::Lan).await;
+    // Fetch by hand only: a sync would otherwise bring the files along.
+    crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_NEVER).unwrap();
     b.pair_with(&a).await;
     let shared = a.add_book(&random_bytes(64 * 1024));
     let private = a.add_book(&random_bytes(64 * 1024));
@@ -593,11 +627,12 @@ async fn lan_blob_only_shared_books_are_served() {
 async fn lan_blob_download_policy() {
     let a = Device::new("A", &Mode::Lan).await;
     let b = Device::new("B", &Mode::Lan).await;
+    assert_eq!(scope::download_policy(&b.db.lock().unwrap()).unwrap(), scope::DOWNLOAD_AUTO, "default everywhere");
+    crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_ON_OPEN).unwrap();
     b.pair_with(&a).await;
     let id = a.add_book(&random_bytes(256 * 1024));
     settle(&[&a, &b]).await;
 
-    crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_ON_OPEN).unwrap();
     assert_eq!(b.node.download_missing().await, 0, "on_open waits for the book to be opened");
     assert!(!b.is_local(&id));
     crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_AUTO).unwrap();
@@ -611,16 +646,16 @@ async fn lan_blob_download_policy() {
 }
 
 #[test]
-fn tickets_keep_the_relay_and_a_few_reachable_addresses() {
+fn tickets_keep_a_few_reachable_addresses_and_no_relay() {
     use iroh::{EndpointAddr, SecretKey, TransportAddr};
     let id = SecretKey::generate().public();
     let relay: iroh::RelayUrl = "https://relay.example.com".parse().unwrap();
-    let mut addrs = vec![TransportAddr::Relay(relay.clone()), TransportAddr::Ip("[fe80::1]:5000".parse().unwrap())];
+    let mut addrs = vec![TransportAddr::Relay(relay), TransportAddr::Ip("[fe80::1]:5000".parse().unwrap())];
     for i in 1..=8 {
         addrs.push(TransportAddr::Ip(format!("192.168.1.{i}:5000").parse().unwrap()));
     }
     let compact = super::compact_addr(EndpointAddr::from_parts(id, addrs));
-    assert!(compact.relay_urls().any(|r| *r == relay));
+    assert_eq!(compact.relay_urls().count(), 0);
     assert_eq!(compact.ip_addrs().count(), 4);
     assert!(compact.ip_addrs().all(|a| !a.ip().to_string().starts_with("fe80")));
 }
