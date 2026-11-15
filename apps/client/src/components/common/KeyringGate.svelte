@@ -1,6 +1,6 @@
 <script lang="ts">
   // Shown instead of the app on Linux when no Secret Service keyring is running.
-  // Lectern keeps this device's sync identity and sign-in there, never in its database.
+  // Lectern keeps this device's sync identity there, never in its database.
   import { onMount } from "svelte";
   import { api, type SecretStoreStatus } from "../../lib/api";
 
@@ -35,7 +35,7 @@
   <div class="card">
     <h1 id="gate-title">Start your system keyring to use Lectern</h1>
     <p id="gate-why">
-      Lectern keeps this device's sync identity and your sign-in in the system keyring, not in its
+      Lectern keeps this device's sync identity in the system keyring, not in its
       own files, so a copied library can't impersonate this device. No keyring is running right now.
     </p>
 

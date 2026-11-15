@@ -1,29 +1,10 @@
-//! Client side of the sync protocol (see proto/src/lib.rs).
+//! Records: reading local rows as `Record`s and applying incoming ones last-writer-wins
+//! (see proto/src/lib.rs). P2P sync (`crate::p2p`) is built on these.
 use lectern_proto::*;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, State};
 
-use crate::{
-    auth,
-    db::{meta_get, meta_set, now_ms},
-    error::Result,
-    library::book_path,
-    state::AppState,
-};
-
-#[derive(Serialize)]
-pub struct SyncResult {
-    pushed: usize,
-    pulled: usize,
-    uploaded: usize,
-}
-
-/// Ask the frontend to run a sync now (it owns scheduling and UI refresh).
-pub fn kick(app: &AppHandle) {
-    let _ = app.emit("sync-requested", ());
-}
+use crate::library::book_path;
 
 /// SELECT for one record kind. Table aliases: feeds `f`, article_state `s`, books `b`,
 /// peers `p`; `filter` is a WHERE clause over that alias.
@@ -121,38 +102,6 @@ pub(crate) fn query_records(
     let mut stmt = db.prepare_cached(&sql)?;
     let rows = stmt.query_map(params, |r| row_to_record(kind, r))?;
     rows.collect()
-}
-
-/// Locally changed records to push to the server: dirty, in an enabled category, shareable.
-fn collect_changes(db: &Connection) -> rusqlite::Result<Vec<Record>> {
-    let off = crate::scope::disabled_kinds(db)?;
-    let mut out = vec![];
-    for (kind, dirty) in [
-        (KIND_FEED, "f.dirty=1"),
-        (KIND_ARTICLE_STATE, "s.dirty=1"),
-        (KIND_BOOK, "b.dirty=1"),
-        (KIND_BOOK_PROGRESS, "b.p_dirty=1"),
-    ] {
-        if !off.contains(kind) {
-            out.extend(query_records(db, kind, &format!("{dirty} AND {}", shareable(kind)), [])?);
-        }
-    }
-    Ok(out)
-}
-
-/// Clear dirty flags for pushed records, unless they were modified again mid-sync.
-fn clear_dirty(db: &Connection, pushed: &[Record]) -> rusqlite::Result<()> {
-    for r in pushed {
-        let sql = match r.kind.as_str() {
-            KIND_FEED => "UPDATE feeds SET dirty=0 WHERE id=?1 AND updated_at=?2",
-            KIND_ARTICLE_STATE => "UPDATE article_state SET dirty=0 WHERE id=?1 AND updated_at=?2",
-            KIND_BOOK => "UPDATE books SET dirty=0 WHERE id=?1 AND updated_at=?2",
-            KIND_BOOK_PROGRESS => "UPDATE books SET p_dirty=0 WHERE id=?1 AND p_updated_at=?2",
-            _ => continue,
-        };
-        db.execute(sql, params![r.id, r.updated_at])?;
-    }
-    Ok(())
 }
 
 fn local_version(db: &Connection, sql: &str, id: &str) -> rusqlite::Result<Option<(i64, String)>> {
@@ -318,111 +267,10 @@ pub(crate) fn apply_for_test(db: &Connection, books_dir: &std::path::Path, r: &R
 }
 
 #[cfg(test)]
-pub(crate) fn collect_for_test(db: &Connection) -> Vec<Record> {
-    collect_changes(db).unwrap()
-}
-
-pub async fn download_blob(app: &AppHandle, state: &AppState, sha: &str) -> anyhow::Result<Vec<u8>> {
-    if auth::server_url(&state.db())?.is_none() {
-        anyhow::bail!("This book isn't on this device and sync is not set up");
-    }
-    let resp = auth::send(app, state, |c, s, t| c.get(format!("{s}/v1/blobs/{sha}")).bearer_auth(t)).await?;
-    anyhow::ensure!(resp.status().is_success(), "download failed: HTTP {}", resp.status());
-    Ok(resp.bytes().await?.to_vec())
-}
-
-/// True if signed in and the sync server holds this book's file.
-pub async fn server_has_blob(app: &AppHandle, state: &AppState, sha: &str) -> bool {
-    if !matches!(auth::server_url(&state.db()), Ok(Some(_))) {
-        return false;
-    }
-    let head = auth::send(app, state, |c, s, t| c.head(format!("{s}/v1/blobs/{sha}")).bearer_auth(t)).await;
-    head.is_ok_and(|r| r.status().is_success())
-}
-
-async fn upload_pending(app: &AppHandle, state: &AppState) -> anyhow::Result<usize> {
-    let pending: Vec<(String, String)> = {
-        let db = state.db();
-        let mut stmt =
-            db.prepare("SELECT id, kind FROM books WHERE local=1 AND uploaded=0 AND deleted=0 AND scope='synced'")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    let mut n = 0;
-    for (id, kind) in pending {
-        let head = auth::send(app, state, |c, s, t| c.head(format!("{s}/v1/blobs/{id}")).bearer_auth(t)).await?;
-        if !head.status().is_success() {
-            let path = book_path(&state.books_dir, &id, &kind);
-            let Ok(bytes) = std::fs::read(&path) else { continue };
-            let resp = auth::send(app, state, |c, s, t| {
-                c.put(format!("{s}/v1/blobs/{id}")).bearer_auth(t).body(bytes.clone())
-            })
-            .await?;
-            anyhow::ensure!(resp.status().is_success(), "upload failed: HTTP {}", resp.status());
-            n += 1;
-        }
-        state.db().execute("UPDATE books SET uploaded=1 WHERE id=?1", [&id])?;
-    }
-    Ok(n)
-}
-
-async fn sync_inner(app: &AppHandle, state: &AppState) -> anyhow::Result<SyncResult> {
-    // Upload files first so other devices can fetch them as soon as they see the record.
-    let uploaded = upload_pending(app, state).await?;
-    let changes = collect_changes(&state.db())?;
-    let mut push = changes.clone();
-    let mut pulled = 0;
-    loop {
-        let since: i64 = meta_get(&state.db(), "sync_cursor")?.and_then(|s| s.parse().ok()).unwrap_or(0);
-        let req = SyncRequest { since, changes: std::mem::take(&mut push) };
-        let resp = auth::send(app, state, |c, s, t| c.post(format!("{s}/v1/sync")).bearer_auth(t).json(&req)).await?;
-        anyhow::ensure!(resp.status().is_success(), "sync failed: HTTP {}", resp.status());
-        let body: SyncResponse = resp.json().await?;
-
-        let mut db = state.db();
-        let tx = db.transaction()?;
-        if !req.changes.is_empty() {
-            clear_dirty(&tx, &req.changes)?;
-        }
-        for r in &body.changes {
-            if apply(&tx, &state.books_dir, r)? {
-                pulled += 1;
-            }
-        }
-        meta_set(&tx, "sync_cursor", &body.cursor.to_string())?;
-        tx.commit()?;
-        if !body.more {
-            break;
-        }
-    }
-    let db = state.db();
-    meta_set(&db, "last_sync", &now_ms().to_string())?;
-    meta_set(&db, "sync_error", "")?;
-    Ok(SyncResult { pushed: changes.len(), pulled, uploaded })
-}
-
-#[tauri::command]
-pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<SyncResult> {
-    let _guard = state.sync_lock.lock().await;
-    match sync_inner(&app, &state).await {
-        Ok(res) => {
-            if res.pulled > 0 {
-                // Fetch articles for feeds that arrived from other devices.
-                let _ = crate::feeds::refresh(&state, None, true).await;
-            }
-            Ok(res)
-        }
-        Err(e) => {
-            let _ = meta_set(&state.db(), "sync_error", &format!("{e:#}"));
-            Err(e.into())
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::testutil::{temp_db, TempDir};
+    use crate::db::{meta_get, meta_set};
 
     fn rec(kind: &str, id: &str, updated_at: i64, device: &str, data: serde_json::Value) -> Record {
         Record { kind: kind.into(), id: id.into(), updated_at, device_id: device.into(), deleted: false, data }
@@ -442,7 +290,6 @@ mod tests {
         assert_eq!(feed_title(&db, "f1"), "v10");
         assert!(apply(&db, &dir.0, &f(10, "c", "same time, higher device")).unwrap());
         assert_eq!(feed_title(&db, "f1"), "same time, higher device");
-        assert!(collect_changes(&db).unwrap().is_empty(), "remote records are not dirty");
     }
 
     #[test]
@@ -474,30 +321,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(row, ("epub".into(), "T".into(), 42, false, 0.5, "loc".into()));
-    }
-
-    #[test]
-    fn collect_then_clear_dirty_skips_records_changed_mid_sync() {
-        let (db, _dir) = temp_db();
-        db.execute_batch(
-            "INSERT INTO feeds(id, url, title, updated_at, device_id) VALUES('f1','u1','F1',1,'me'),('f2','u2','F2',1,'me');
-             INSERT INTO article_state(id, feed_id, read, starred, updated_at, device_id) VALUES('a1','f1',1,0,1,'me');
-             INSERT INTO books(id, kind, added_at, updated_at, device_id, progress, p_updated_at, p_device_id, p_dirty)
-                 VALUES('b1','pdf',1,1,'me',0.25,2,'me',1);",
-        )
-        .unwrap();
-        let pushed = collect_changes(&db).unwrap();
-        let mut kinds: Vec<_> = pushed.iter().map(|r| r.kind.as_str()).collect();
-        kinds.sort();
-        assert_eq!(kinds, [KIND_ARTICLE_STATE, KIND_BOOK, KIND_BOOK_PROGRESS, KIND_FEED, KIND_FEED]);
-        let state = pushed.iter().find(|r| r.kind == KIND_ARTICLE_STATE).unwrap();
-        assert_eq!(state.data, json!({"feed_id": "f1", "read": true, "starred": false}));
-
-        // f2 is edited locally while the push is in flight.
-        db.execute("UPDATE feeds SET title='F2 edited', updated_at=5 WHERE id='f2'", []).unwrap();
-        clear_dirty(&db, &pushed).unwrap();
-        let left: Vec<String> = collect_changes(&db).unwrap().into_iter().map(|r| r.id).collect();
-        assert_eq!(left, ["f2"]);
     }
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/client-db-rusqlite-0.32.db");
@@ -538,13 +361,14 @@ mod tests {
         assert_eq!(crate::db::device_id(&db).unwrap(), "fixture-device");
         assert_eq!(feed_title(&db, "f1"), "Example ✓");
 
-        let mut changes = collect_changes(&db).unwrap();
-        changes.sort_by(|a, b| a.kind.cmp(&b.kind));
-        let kinds: Vec<_> = changes.iter().map(|r| r.kind.as_str()).collect();
-        assert_eq!(kinds, [KIND_ARTICLE_STATE, KIND_BOOK_PROGRESS, KIND_FEED]);
-        assert_eq!(changes[0].data, json!({"feed_id": "f1", "read": true, "starred": true}));
-        assert_eq!(changes[1].data, json!({"progress": 0.75, "location": "epubcfi(/6/4)", "last_opened": 130}));
-        assert_eq!(changes[2].data["folder"], "Tech");
+        // Its rows read back as the records peers would receive.
+        let one = |kind: &str| query_records(&db, kind, "1=1", []).unwrap().remove(0);
+        assert_eq!(one(KIND_ARTICLE_STATE).data, json!({"feed_id": "f1", "read": true, "starred": true}));
+        assert_eq!(
+            one(KIND_BOOK_PROGRESS).data,
+            json!({"progress": 0.75, "location": "epubcfi(/6/4)", "last_opened": 130})
+        );
+        assert_eq!(one(KIND_FEED).data["folder"], "Tech");
 
         // The P2P migration backfilled the changelog for records that predate it.
         let logged: Vec<String> = db
@@ -559,7 +383,7 @@ mod tests {
         assert_eq!(scope, "synced");
 
         // And it stays writable.
-        clear_dirty(&db, &changes).unwrap();
-        assert!(collect_changes(&db).unwrap().is_empty());
+        db.execute("UPDATE feeds SET title='edited', updated_at=200 WHERE id='f1'", []).unwrap();
+        assert_eq!(feed_title(&db, "f1"), "edited");
     }
 }

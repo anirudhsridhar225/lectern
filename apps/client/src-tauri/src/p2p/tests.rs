@@ -290,15 +290,13 @@ async fn lan_book_and_progress_arrive_when_the_user_syncs_and_not_before() {
     let id = a.add_book(&bytes);
     read_to(&a, &id, 0.25);
 
-    // Pairing syncs once, files included.
+    // Pairing syncs once, and the book's file follows on its own.
+    let mut b_synced = b.node.sync_events();
     b.pair_with(&a).await;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while progress(&b, &id).is_none() {
-        assert!(std::time::Instant::now() < deadline, "pairing didn't sync the book");
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    b.node.sync_now().await.unwrap();
-    assert_eq!(std::fs::read(b.book_path(&id)).unwrap(), bytes, "the file came with the sync");
+    assert_eq!(progress(&b, &id), Some(0.25), "metadata and progress arrive with pairing");
+    let fetched = tokio::time::timeout(std::time::Duration::from_secs(20), b_synced.recv()).await.unwrap().unwrap();
+    assert_eq!(fetched.downloaded, 1, "{fetched:?}");
+    assert_eq!(std::fs::read(b.book_path(&id)).unwrap(), bytes, "the file came after pairing");
     assert!(b.is_local(&id));
 
     // Keep reading on A, and add a feed on B. Nothing syncs on its own.
@@ -671,4 +669,48 @@ async fn lan_invite_has_an_expiry_and_renders_as_qr() {
     assert!(svg.starts_with("<?xml") || svg.starts_with("<svg"), "{}", &svg[..40]);
     assert!(svg.contains("currentColor"));
     a.node.shutdown().await;
+}
+
+/// A desktop-side peer for trying the app on a phone or emulator by hand. Not run in CI.
+///
+/// `LECTERN_PEER_DIR=/tmp/peer cargo test -p lectern --lib p2p::tests::manual_peer -- --ignored --nocapture`
+///
+/// Starts a LAN node ("Test desk") holding one book with some reading progress, writes a
+/// pairing key to `$LECTERN_PEER_DIR/ticket` and keeps answering for 10 minutes, printing
+/// the book's progress whenever another device syncs with it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn manual_peer() {
+    let Some(out) = std::env::var_os("LECTERN_PEER_DIR").map(std::path::PathBuf::from) else { return };
+    std::fs::create_dir_all(&out).unwrap();
+    let dir = TempDir::new();
+    let conn = crate::db::open(&dir.0.join("lectern.db")).unwrap();
+    let device_id = crate::db::device_id(&conn).unwrap();
+    let db = Arc::new(Mutex::new(conn));
+    let store = Arc::new(Store::new(
+        db.clone(),
+        dir.0.join("books"),
+        device_id,
+        Arc::new(crate::secrets::MemorySecrets::default()),
+    ));
+    store.set_device_name("Test desk").unwrap();
+    let node = Node::spawn(store.clone()).await.unwrap();
+    let d = Device { node: node.clone(), store, db: db.clone(), _dir: dir };
+    let bytes = random_bytes(2 * MB);
+    let id = d.add_book(&bytes);
+    d.sql(&format!("UPDATE books SET title='Sync Test Book' WHERE id='{id}'"));
+    read_to(&d, &id, 0.42);
+    std::fs::write(out.join("ticket"), node.create_invite().unwrap().ticket).unwrap();
+    std::fs::write(out.join("book"), &id).unwrap();
+    println!("peer up: id={} book={id} progress=0.42", node.id());
+    let mut events = node.sync_events();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    while std::time::Instant::now() < end {
+        if let Ok(Ok(r)) = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await {
+            let peers: Vec<_> = d.store.peers(&node.id()).unwrap().into_iter().map(|p| p.name).collect();
+            println!("synced by a peer: {r:?} peers={peers:?} progress={:?}", progress(&d, &id));
+            std::fs::write(out.join("progress"), format!("{:?}", progress(&d, &id))).unwrap();
+        }
+    }
+    node.shutdown().await;
 }

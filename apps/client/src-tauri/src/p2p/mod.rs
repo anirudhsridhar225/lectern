@@ -202,8 +202,9 @@ impl Node {
         })
     }
 
-    /// Join the device that created `ticket`. Returns its name. Syncs once right away.
-    pub async fn pair(&self, ticket: &str) -> anyhow::Result<String> {
+    /// Join the device that created `ticket`. Returns its name. Syncs once right away;
+    /// book files follow in the background (`fetch_after_pairing`).
+    pub async fn pair(self: &Arc<Self>, ticket: &str) -> anyhow::Result<String> {
         let ticket = parse_ticket(ticket)?;
         let addr: EndpointAddr = serde_json::from_value(ticket.addr)?;
         anyhow::ensure!(addr.id != self.endpoint().id(), "That ticket is from this device");
@@ -222,7 +223,22 @@ impl Node {
         let id = addr.id.to_string();
         self.store.add_peer_at(&id, &name, Some(&serde_json::to_string(&addr)?))?;
         self.sync_peer(&id).await?;
+        self.fetch_after_pairing();
         Ok(name)
+    }
+
+    /// After the first sync with a new peer, fetch the book files it brought (download
+    /// policy permitting), so the books are really on this device. Reported through
+    /// `sync_events` like any other sync, so the library refreshes.
+    fn fetch_after_pairing(self: &Arc<Self>) {
+        let node = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let Some(node) = node.upgrade() else { return };
+            let downloaded = node.download_missing().await;
+            if downloaded > 0 {
+                let _ = node.synced.send(SyncReport { downloaded, ..Default::default() });
+            }
+        });
     }
 
     /// Accept code pairing and advertise it on the LAN (while "Pair a device" is open).
@@ -248,6 +264,7 @@ impl Node {
             .join(self.endpoint(), node_id, move |id| async move {
                 if let Some(node) = node.upgrade() {
                     let _ = node.sync_peer(&id).await;
+                    node.fetch_after_pairing();
                 }
             })
             .await

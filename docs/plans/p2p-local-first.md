@@ -229,11 +229,21 @@ Phase 3 ships as separate PRs into `p2p`:
   path badge and the `relay_` tests and CI step are removed. Gate:
   `lan_book_and_progress_arrive_when_the_user_syncs_and_not_before` (import, read, pair,
   read more, nothing moves, one Sync moves both ways, no bounce) plus the UI e2e.
-- **3d:** remove accounts from the client, plus the desktop ↔ Android checklist on real
-  devices (needs the user's phone and network).
+- **3d: remove accounts from the client.** `auth.rs`, the server half of `sync.rs` (push,
+  pull, blob upload/download), the deep-link plugin, the Sync server and Signed-in devices
+  settings, and the server fallback when opening a book are all gone. `sync.rs` keeps only
+  record encoding and LWW apply, which P2P is built on. On first launch, `forget_account`
+  deletes the old sign-in token from the OS store and the account keys from `meta`, once.
+  The joiner now fetches book files right after pairing (in the background), so the books
+  are really on the new device without a second tap. Checked end to end against the
+  Android app in an emulator, paired with a desktop-side peer
+  (`p2p::tests::manual_peer`): pair → book, progress and file arrive; read further on the
+  phone → Sync now → the desk has the new position. Real-device checklist:
+  `docs/p2p-device-checklist.md` (phone camera, real Wi-Fi/mDNS, restarts).
 - ~~`lectern-node`~~ and ~~phase 4~~ dropped (2026-11-15).
 
-Server crate deletion is its own PR after phase 3.
+Server crate deletion is its own PR after phase 3 (`crates/server`, `deploy/`, the
+hosted-pages and passkey e2e, and the server CI jobs). The client no longer depends on it.
 
 **Branching (decided 2026-11-13):** `main` stays untouched until every phase is done.
 Each phase (and its CI work) is a PR into the long-lived **`p2p`** integration branch, cut

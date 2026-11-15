@@ -94,7 +94,7 @@ export const api = {
   listBooks: () => invoke<Book[]>("list_books"),
   /** `path` is whatever the dialog plugin returned (file path, or content:// URI on Android). */
   importBook: (path: string) => invoke<Book>("import_book", { path }),
-  /** Raw file bytes. Downloads from the sync server first if not on this device. */
+  /** Raw file bytes. Fetched from a paired device on this network if not on this device. */
   bookFile: async (id: string) => new Uint8Array(await invoke<ArrayBuffer>("book_file", { id })),
   /** Set title/author/cover (cover = data: URL of a small JPEG, ~300px wide). */
   updateBookMeta: (id: string, meta: { title?: string; author?: string; cover?: string }) =>
@@ -104,17 +104,6 @@ export const api = {
     invoke<void>("update_book_progress", { id, progress, location }),
   deleteBook: (id: string) => invoke<void>("delete_book", { id }),
 
-  // ---------- Account + sync ----------
-  getAccount: () => invoke<AccountInfo>("get_account"),
-  setServerUrl: (serverUrl: string) => invoke<void>("set_server_url", { serverUrl }),
-  /** Opens the browser; the outcome arrives as an `auth-changed` event (see onAuthChanged). */
-  signIn: () => invoke<void>("sign_in"),
-  signOut: () => invoke<void>("sign_out"),
-  confirmAccountSwitch: (accept: boolean) => invoke<void>("confirm_account_switch", { accept }),
-  listSessions: () => invoke<SessionInfo[]>("list_sessions"),
-  revokeSession: (id: string) => invoke<void>("revoke_session", { id }),
-  openAccountPage: (page?: "delete") => invoke<void>("open_account_page", { page }),
-  syncNow: () => invoke<SyncResult>("sync_now"),
 
   // ---------- Devices (P2P) ----------
   p2pStatus: () => invoke<DevicesStatus>("p2p_status"),
@@ -210,16 +199,6 @@ export function onP2pSynced(fn: (r: P2pSyncReport) => void): Promise<UnlistenFn>
   return listen<P2pSyncReport>("p2p-synced", (e) => fn(e.payload));
 }
 
-export type AuthEvent =
-  | { status: "signed-in"; email: string | null }
-  | { status: "signed-out" }
-  | { status: "confirm-switch"; email: string | null }
-  | { status: "error"; message: string };
-
-export function onAuthChanged(fn: (e: AuthEvent) => void): Promise<UnlistenFn> {
-  return listen<AuthEvent>("auth-changed", (e) => fn(e.payload));
-}
-
 export interface Book {
   id: string; // sha256 of the file
   kind: "pdf" | "epub";
@@ -238,32 +217,3 @@ export interface Book {
 
 /** "local" = Keep on this device only (never sent to other devices). */
 export type SyncScope = "synced" | "local";
-
-export interface Me {
-  id: string;
-  email: string | null;
-  display_name: string;
-}
-
-export interface AccountInfo {
-  server_url: string; // "" = not configured
-  signed_in: boolean;
-  /** The account this device last synced with (kept after signing out). */
-  user: Me | null;
-  last_sync: number; // ms epoch, 0 = never
-  last_error: string | null;
-}
-
-export interface SessionInfo {
-  id: string;
-  device_name: string;
-  created_at: number; // ms epoch
-  last_used_at: number;
-  current: boolean;
-}
-
-export interface SyncResult {
-  pushed: number;
-  pulled: number;
-  uploaded: number;
-}

@@ -76,9 +76,8 @@ To open the project in Xcode instead: `pnpm tauri ios dev --open`.
 
 ## Notes
 
-- **Networking:** feed fetching and sync run in Rust (reqwest + rustls over
-  raw sockets), so App Transport Security does not affect them; an `http://`
-  sync server works, but prefer `https://` since the token is sent in a header.
+- **Networking:** feed fetching and sync run in Rust (reqwest, and iroh for
+  sync, over raw sockets), so App Transport Security does not affect them.
   ATS *does* apply to the WKWebView, so `http://` images inside articles may
   not load. If that matters, add `NSAppTransportSecurity` >
   `NSAllowsArbitraryLoadsInWebContent = true` to
@@ -104,11 +103,3 @@ iOS 14, apps need Apple's `com.apple.developer.networking.multicast`
 entitlement for that, and Apple has to approve the request. Without it, Nearby stays empty on
 iPhone. The QR code and the pairing key still work, because they carry the
 address.
-
-## Sign-in redirect
-
-Signing in returns to the app through the `lectern://auth/callback` deep link
-(`plugins.deep-link` in `tauri.conf.json`). `tauri ios init` adds the
-`lectern` URL scheme to the generated `Info.plist`; if you created the Xcode
-project before that config existed, re-run `pnpm tauri ios init` or add the
-scheme under the target's **Info → URL Types**.
