@@ -1,6 +1,26 @@
 # Plan: local-first P2P sync (no accounts)
 
-Status: **approved 2026-11-10** · Branch/worktree: `p2p-local-first` → `../lectern-p2p`
+Status: **approved 2026-11-10**, **scope cut 2026-11-15** (see below) · Integration branch: `p2p`
+
+## Scope (decided 2026-11-15)
+
+The user narrowed what P2P has to do:
+
+> Import a book on one device and read it. When I want it on another device, sync over the
+> same Wi-Fi or LAN, and the book and its metadata (progress, annotations) show up there.
+
+From that:
+- **LAN only.** No relays (public or custom), no n0 address lookup, no "Internet" setting.
+- **Sync when the user asks.** Devices stay unsynced until the user taps Sync. No periodic
+  or on-change background sync.
+- **No accounts, no contacts, no shared shelves.** Phase 4 is dropped. Accounts leave the
+  client (3d) and the server crate goes after that.
+- **No `lectern-node`.** Phase 3c is dropped: there's no always-on peer to sync through.
+- **Pairing:** compare a 6-digit code on both screens (Bluetooth-style), or scan the QR
+  code / paste the key (built in 3b, below).
+
+Sections 2–3 below describe the original, broader design. Where they talk about relays,
+auto-sync, `lectern-node` or contacts, this scope overrides them.
 
 ## 1. Why there's no sign-in prompt today
 
@@ -173,13 +193,37 @@ category settings before `apply`, as defence in depth.
 | 4 | Contacts, send-a-book, shared shelves | 3 identities: share, accept, revoke |
 
 Phase 3 ships as separate PRs into `p2p`:
-- **3a:** Devices and What-syncs settings, pairing by QR or code, per-peer path badge
-  (LAN / direct / relayed), and per-item "Keep on this device only" and "Remove download".
-  Gate: `scripts/e2e/devices-ui.mjs` (real UI, fake core) plus the Rust multi-node tests.
-- **3b:** mobile QR scanning, and the Android Keystore for the device key.
-- **3c:** the `lectern-node` headless peer.
+- **3a (done, #36):** Devices and What-syncs settings, pairing by QR or code, per-peer
+  path badge (LAN / direct / relayed), and per-item "Keep on this device only" and
+  "Remove download". Gate: `scripts/e2e/devices-ui.mjs` (real UI, fake core) plus the
+  Rust multi-node tests.
+- **3b:** pairing on phones.
+  - **Code pairing** (`lectern/pair-code/1`, `src-tauri/src/p2p/code_pair.rs`). The host
+    opens "Pair a device", which adds `lectern-pair:<name>` to its mDNS record. The joiner
+    opens "Join a device", sees it under Nearby, and picks it. The host commits to a
+    random nonce, the joiner sends its own, and the host reveals. Both screens then show
+    `sha256(host id, joiner id, nonces) mod 10⁶`. Each user taps "Codes match", and only
+    when both have does either side add the other as a peer. A device in the middle would
+    show different codes; it can't steer them to match because the host committed first
+    (one guess in a million). Closing the dialog, "Doesn't match" on either side, or two
+    minutes without an answer cancels it.
+  - **QR scanning** on Android/iOS (`tauri-plugin-barcode-scanner`) fills in the key.
+  - **Android Keystore:** the device key is sealed with a non-exportable AES-GCM key
+    (`KeystorePlugin.kt`) and the database keeps only ciphertext. A value that can
+    never open here (key gone after "clear data" or a restore onto another phone) counts
+    as missing, which means a new identity. Any other Keystore error stops P2P from
+    starting instead of replacing the identity.
+  - **Android multicast lock** while in the foreground, so mDNS works on phones.
+  - **iOS:** usage strings and the Bonjour service in `Info.ios.plist`. Nearby also needs
+    Apple's multicast entitlement (see docs/ios.md). Untested, since there's no Mac here.
+  - Gate: `mdns_code_pairing_*` multi-node tests, the UI e2e for both roles, and the
+    Android APK on an emulator (Keystore round trip, same identity after a restart).
+- **3c (next): cut to the scope above.** Remove relays and the Internet setting, and the
+  periodic and on-change auto-sync. Sync runs only from the Sync button (and once right
+  after pairing). Drop the `relay_` CI job.
 - **3d:** remove accounts from the client, plus the desktop ↔ Android checklist on real
   devices (needs the user's phone and network).
+- ~~`lectern-node`~~ and ~~phase 4~~ dropped (2026-11-15).
 
 Server crate deletion is its own PR after phase 3.
 

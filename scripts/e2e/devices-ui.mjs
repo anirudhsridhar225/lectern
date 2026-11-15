@@ -55,6 +55,18 @@ const FAKE_CORE = String.raw`(() => {
   // A second device joins while the pairing code is showing.
   window.__joinFromOtherDevice = () => s.peers.push(
     { node_id: "n-phone", name: "Pixel 9", added_at: Date.now(), last_seen: Date.now(), last_error: "", path: "lan" });
+  // Code pairing (lectern/pair-code/1): a device nearby with "Pair a device" open.
+  s.nearby = [{ node_id: "n-tablet", name: "Galaxy Tab" }];
+  s.pairingOpen = false; s.decisions = [];
+  const listeners = {};
+  // Deliver a Rust → UI event the way Tauri does: to each registered callback.
+  window.__emit = (event, payload) => (listeners[event] ?? []).forEach((h) => window["_" + h]?.({ event, id: 0, payload }));
+  // Someone on the network picks this device while "Pair a device" is open.
+  window.__hostRequest = () => window.__emit("p2p-pair", { type: "code", session: 7, name: "Galaxy Tab", code: "482 913", host: true });
+  window.__pairDone = (session, name, error = null) => {
+    if (!error) s.peers.push({ node_id: "n-" + session, name, added_at: Date.now(), last_seen: Date.now(), last_error: "", path: "lan" });
+    window.__emit("p2p-pair", { type: "done", session, name, error });
+  };
   const fail = (m) => { throw m; };
   const status = () => ({ node_id: s.nodeId, name: s.name, net: s.net, peers: s.peers });
   const handlers = {
@@ -73,6 +85,13 @@ const FAKE_CORE = String.raw`(() => {
       s.peers.push({ node_id: "n-desk", name: "Desktop", added_at: Date.now(), last_seen: Date.now(), last_error: "", path: "relay" });
       return "Desktop";
     },
+    p2p_set_pairing_open: ({ open }) => { s.pairingOpen = open; },
+    p2p_nearby: () => s.nearby,
+    p2p_pair_nearby: ({ nodeId }) => {
+      const d = s.nearby.find((n) => n.node_id === nodeId) ?? fail("not nearby");
+      return { session: 9, name: d.name, code: "105 774" };
+    },
+    p2p_pair_decide: ({ session, accept }) => { s.decisions.push({ session, accept }); return true; },
     p2p_sync_now: () => (s.peers.length ? { pulled: 0, peers_ok: s.peers.length, peers_failed: 0, downloaded: 0 } : null),
     p2p_revoke: ({ nodeId }) => { s.peers = s.peers.filter((p) => p.node_id !== nodeId); },
     p2p_set_device_name: ({ name }) => { s.name = name; },
@@ -96,7 +115,8 @@ const FAKE_CORE = String.raw`(() => {
     unregisterCallback: (id) => delete window["_" + id],
     convertFileSrc: (p) => p,
     invoke: async (cmd, args = {}) => {
-      if (cmd.startsWith("plugin:")) return cmd.endsWith("|listen") ? ++cb : null;
+      if (cmd === "plugin:event|listen") { (listeners[args.event] ??= []).push(args.handler); return args.handler; }
+      if (cmd.startsWith("plugin:")) return null;
       calls.push({ cmd, args: JSON.parse(JSON.stringify(args)) });
       const h = handlers[cmd];
       if (!h) return null;
@@ -175,8 +195,41 @@ await shot("01-settings-unpaired");
 await clickButton("Pair a device");
 check(await until("document.querySelector('.qr svg[data-test=qr]')"), "pairing dialog shows the QR code");
 check(await until(hasText("lectern1:")), "pairing dialog shows the code as text");
-check(await until("/expires in [0-9]+:[0-9]{2}/.test(document.body.innerText)"), "pairing code shows a countdown");
+check(await until("/expires in [0-9]+:[0-9]{2}/.test(document.body.innerText)"), "pairing key shows a countdown");
+check(await until("window.__core.pairingOpen === true"), "opening Pair a device advertises it (p2p_set_pairing_open true)");
+check(await evaluate(hasText("Join a device")), "pair dialog points the other device at Join a device");
 await shot("02-pair-dialog");
+
+// Host side of code pairing: a nearby device picks this one; compare and confirm.
+await evaluate("window.__hostRequest()");
+check(await until(hasText("482 913")), "host shows the code to compare");
+check(await evaluate(hasText("Galaxy Tab wants to pair")), "host names the device asking");
+await shot("02b-host-compare");
+await clickButton("Codes match");
+check(same(await lastCall("p2p_pair_decide"), { session: 7, accept: true }), "confirm sends p2p_pair_decide {session, accept:true}");
+check(await until(hasText("Waiting for Galaxy Tab to confirm")), "host waits for the other side");
+await evaluate("window.__pairDone(7, 'Galaxy Tab', 'Cancelled on the other device')");
+check(await until(hasText("Cancelled on the other device")), "a cancelled pairing shows why and returns to the QR code");
+check(await until("document.querySelector('.qr')"), "back to the QR code after a cancel");
+await evaluate("window.__hostRequest()");
+await until(hasText("482 913"));
+await clickButton("Doesn't match");
+check(same(await lastCall("p2p_pair_decide"), { session: 7, accept: false }), "mismatch sends accept:false");
+check(await until("document.querySelector('.qr')"), "mismatch returns to the QR code");
+await evaluate("window.__hostRequest()");
+await until(hasText("482 913"));
+await clickButton("Codes match");
+await evaluate("window.__pairDone(7, 'Galaxy Tab')");
+check(await until("!document.querySelector('.qr') && !" + hasText("482 913")), "dialog closes once both confirmed");
+check(await until(hasText("Paired with Galaxy Tab")), "toast names the paired device");
+check(await until("window.__core.pairingOpen === false"), "closing the dialog stops advertising");
+check(await until(hasText("Syncs directly with 1 other device")), "code-paired device is listed");
+
+// Pairing with a key: start over unpaired.
+await evaluate("window.__core.peers = []; window.__emit('p2p-synced', { pulled: 0, peers_ok: 0, peers_failed: 0, downloaded: 0 })");
+check(await until(hasText("Not paired with anything yet")), "a p2p-synced event reloads the device list");
+await clickButton("Pair a device");
+await until("document.querySelector('.qr svg[data-test=qr]')");
 await evaluate("window.__joinFromOtherDevice()");
 check(await until("!document.querySelector('.qr')", 6000), "dialog closes when the other device joins");
 check(await until(hasText("Paired with Pixel 9")), "toast names the device that joined");
@@ -190,8 +243,32 @@ await clickButton("Save", "form.rename");
 check(same(await lastCall("p2p_set_device_name"), { name: "Work laptop" }), "rename sends p2p_set_device_name {name}");
 check(await until(hasText("Work laptop")), "new name shows");
 
-// Enter a pairing code: bad code shows the core's error, good one pairs.
-await clickButton("Enter a pairing code");
+// Join a device: nearby devices listed; pick one, compare, confirm.
+await clickButton("Join a device");
+check(await until(hasText("Galaxy Tab")), "Join lists nearby devices from p2p_nearby");
+await sleep(300); await shot("03a-join-nearby");
+await clickButton("Galaxy Tab", "[role=dialog]");
+check(same(await lastCall("p2p_pair_nearby"), { nodeId: "n-tablet" }), "picking sends p2p_pair_nearby {nodeId}");
+check(await until(hasText("105 774")), "joiner shows the code to compare");
+await sleep(300); await shot("03b-join-compare");
+await clickButton("Codes match");
+check(same(await lastCall("p2p_pair_decide"), { session: 9, accept: true }), "joiner confirm sends p2p_pair_decide");
+check(await until(hasText("Waiting for Galaxy Tab")), "joiner waits for the other side");
+await evaluate("window.__pairDone(9, 'Galaxy Tab')");
+check(await until(hasText("Paired with Galaxy Tab")), "joiner gets the paired toast");
+check(await until("!" + hasText("105 774")), "join dialog closes");
+
+// Closing the join dialog while the code is showing says no to the other device.
+await clickButton("Join a device");
+await until(hasText("Galaxy Tab"));
+await clickButton("Galaxy Tab", "[role=dialog]");
+await until(hasText("105 774"));
+await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+check(await until("window.__core.decisions.at(-1)?.accept === false"), "closing during compare sends accept:false");
+
+// The pairing key still works (other network, or no camera).
+await clickButton("Join a device");
+await clickButton("Use a QR code or pairing key instead");
 await until("document.querySelector('#join-form textarea')");
 await type("#join-form textarea", "not a ticket");
 await evaluate("document.querySelector('button[form=join-form]').click()");

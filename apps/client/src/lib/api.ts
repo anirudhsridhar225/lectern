@@ -129,6 +129,15 @@ export const api = {
   p2pRevoke: (nodeId: string) => invoke<void>("p2p_revoke", { nodeId }),
   p2pSetDeviceName: (name: string) => invoke<void>("p2p_set_device_name", { name }),
   p2pSetNet: (net: NetConfig) => invoke<void>("p2p_set_net", { net }),
+  /** While "Pair a device" is open: accept code pairing and show up under Nearby elsewhere. */
+  p2pSetPairingOpen: (open: boolean) => invoke<void>("p2p_set_pairing_open", { open }),
+  /** Devices on this network with "Pair a device" open. Starts P2P if needed. */
+  p2pNearby: () => invoke<NearbyDevice[]>("p2p_nearby"),
+  /** Start pairing with a nearby device; resolves to the code to compare. The outcome
+   *  arrives as a `p2p-pair` event (see onPairEvent). */
+  p2pPairNearby: (nodeId: string) => invoke<CodeSession>("p2p_pair_nearby", { nodeId }),
+  /** The user's answer to "do both screens show the same code?". */
+  p2pPairDecide: (session: number, accept: boolean) => invoke<boolean>("p2p_pair_decide", { session, accept }),
 
   // ---------- What syncs ----------
   getSyncSettings: () => invoke<SyncSettings>("get_sync_settings"),
@@ -168,6 +177,26 @@ export interface Invite {
   ticket: string;
   expires_at: number;
   qr_svg: string;
+}
+
+export interface NearbyDevice {
+  node_id: string;
+  name: string;
+}
+
+export interface CodeSession {
+  session: number;
+  name: string;
+  code: string; // "123 456"
+}
+
+export type PairEvent =
+  /** Ask the user whether `code` matches the other device (host: someone picked this device). */
+  | { type: "code"; session: number; name: string; code: string; host: boolean }
+  | { type: "done"; session: number; name: string; error: string | null };
+
+export function onPairEvent(fn: (e: PairEvent) => void): Promise<UnlistenFn> {
+  return listen<PairEvent>("p2p-pair", (e) => fn(e.payload));
 }
 
 export interface P2pSyncReport {
