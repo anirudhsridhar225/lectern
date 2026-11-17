@@ -23,7 +23,13 @@ pub struct User {
     pub session_epoch: i32,
 }
 
-const USER_COLS: &str = "id, email::text AS email, email_verified_at, password_hash, display_name, session_epoch";
+/// Columns for `User`, as a macro so queries stay `&'static str` (sqlx 0.9 only
+/// accepts static SQL without `AssertSqlSafe`).
+macro_rules! user_cols {
+    () => {
+        "id, email::text AS email, email_verified_at, password_hash, display_name, session_epoch"
+    };
+}
 
 impl User {
     pub fn me(&self) -> lectern_proto::Me {
@@ -44,11 +50,14 @@ impl User {
     }
 
     pub async fn by_id(db: &PgPool, id: Uuid) -> sqlx::Result<Option<User>> {
-        sqlx::query_as(&format!("SELECT {USER_COLS} FROM users WHERE id = $1")).bind(id).fetch_optional(db).await
+        sqlx::query_as(concat!("SELECT ", user_cols!(), " FROM users WHERE id = $1")).bind(id).fetch_optional(db).await
     }
 
     pub async fn by_email(db: &PgPool, email: &str) -> sqlx::Result<Option<User>> {
-        sqlx::query_as(&format!("SELECT {USER_COLS} FROM users WHERE email = $1")).bind(email).fetch_optional(db).await
+        sqlx::query_as(concat!("SELECT ", user_cols!(), " FROM users WHERE email = $1"))
+            .bind(email)
+            .fetch_optional(db)
+            .await
     }
 
     /// Create a user. Returns None if the email is already taken.
@@ -59,11 +68,12 @@ impl User {
         password_hash: Option<&str>,
         display_name: &str,
     ) -> sqlx::Result<Option<User>> {
-        sqlx::query_as(&format!(
+        sqlx::query_as(concat!(
             "INSERT INTO users(id, email, email_verified_at, password_hash, display_name)
              VALUES($1, $2, CASE WHEN $3 THEN now() END, $4, $5)
              ON CONFLICT (email) DO NOTHING
-             RETURNING {USER_COLS}"
+             RETURNING ",
+            user_cols!()
         ))
         .bind(Uuid::new_v4())
         .bind(email)
