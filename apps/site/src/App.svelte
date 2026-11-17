@@ -72,11 +72,11 @@
   // Representative swatches of the app's palettes (page background, text, accent).
   const palettes = [
     { name: "Graphite", bg: "#121212", ink: "#ffffff", dot: "#ff7a33" },
-    { name: "Paper", bg: "#faf8f3", ink: "#1a1a1a", dot: "#c2410c" },
-    { name: "Sepia", bg: "#f1e7d0", ink: "#3b2f25", dot: "#9a3412" },
-    { name: "Forest", bg: "#13201a", ink: "#e6efe9", dot: "#1ed760" },
-    { name: "Ocean", bg: "#0e1a26", ink: "#e5eef7", dot: "#4da3ff" },
-    { name: "Riso", bg: "#f7efe4", ink: "#1f2a6b", dot: "#ff4f8b" },
+    { name: "Paper", bg: "#f7f6f3", ink: "#1d1c1a", dot: "#c81e1e" },
+    { name: "Sepia", bg: "#f4ecd8", ink: "#3b2f25", dot: "#9a4a23" },
+    { name: "Forest", bg: "#0f1712", ink: "#eef5ef", dot: "#3ddc84" },
+    { name: "Ocean", bg: "#0c1420", ink: "#eef4fb", dot: "#38bdf8" },
+    { name: "Riso", bg: "#fdf6ec", ink: "#1b1a40", dot: "#d1006f" },
   ];
 
   const light = $derived(isLight());

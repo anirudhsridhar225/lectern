@@ -8,13 +8,13 @@ export type Mode = "system" | "light" | "dark";
 // deeper one for light surfaces, both chosen to clear WCAG AA against the
 // text drawn on top of them (--accent-fg).
 export const accents = [
-  { id: "green", label: "Green", dark: "#1ed760", light: "#15803d" },
+  { id: "green", label: "Green", dark: "#2bd96b", light: "#15803d" },
   { id: "orange", label: "Orange", dark: "#ff7a33", light: "#c2410c" },
-  { id: "pink", label: "Pink", dark: "#ff6fb5", light: "#be185d" },
-  { id: "blue", label: "Blue", dark: "#4da3ff", light: "#1d4ed8" },
-  { id: "violet", label: "Violet", dark: "#a78bfa", light: "#6d28d9" },
-  { id: "yellow", label: "Yellow", dark: "#ffd23f", light: "#a16207" },
-  { id: "red", label: "Red", dark: "#ff5a5f", light: "#b91c1c" },
+  { id: "pink", label: "Pink", dark: "#ff5fa8", light: "#be185d" },
+  { id: "blue", label: "Blue", dark: "#5aa2ff", light: "#1d5fd1" },
+  { id: "violet", label: "Violet", dark: "#ae94ff", light: "#6d28d9" },
+  { id: "yellow", label: "Yellow", dark: "#facc15", light: "#8f5600" },
+  { id: "red", label: "Red", dark: "#ff5a52", light: "#c81e1e" },
 ] as const;
 
 export type Accent = (typeof accents)[number]["id"];
