@@ -27,6 +27,11 @@ updates:
     groups:
       npm-minor:
         update-types: [minor, patch]
+    ignore:
+      # svelte-check rejects TypeScript 7 (bin/ts-version-check.js), see #14.
+      # Remove once a svelte-check release supports it.
+      - dependency-name: typescript
+        versions: [">=7"]
 
   - package-ecosystem: github-actions
     directory: /

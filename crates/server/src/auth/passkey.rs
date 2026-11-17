@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 use webauthn_rs::prelude::{
-    DiscoverableAuthentication, DiscoverableKey, Passkey, PasskeyRegistration, PublicKeyCredential,
-    RegisterPublicKeyCredential,
+    DiscoverableAuthentication, Passkey, PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential,
 };
 
 use crate::{
@@ -89,27 +88,26 @@ pub async fn login_finish(
         .await?
         .ok_or_else(|| bad("Passkey request expired. Try again."))?;
     let st: DiscoverableAuthentication = serde_json::from_value(st).map_err(anyhow::Error::from)?;
-    let (user_id, _) = state
+    let (user_id, cred_id) = state
         .webauthn
         .identify_discoverable_authentication(&f.credential)
         .map_err(|_| bad("That passkey isn't recognized."))?;
-    let keys = user_passkeys(&state, user_id).await?;
-    let discoverable: Vec<DiscoverableKey> = keys.iter().map(|(_, k)| k.into()).collect();
+    let (id, mut key) = user_passkeys(&state, user_id)
+        .await?
+        .into_iter()
+        .find(|(_, k)| k.cred_id().as_slice() == cred_id)
+        .ok_or_else(|| bad("That passkey isn't recognized."))?;
     let result = state
         .webauthn
-        .finish_discoverable_authentication(&f.credential, st, &discoverable)
+        .finish_discoverable_authentication_v2(&f.credential, st, &key)
         .map_err(|_| bad("That passkey isn't recognized."))?;
     // Persist the updated signature counter / backup state.
-    for (id, mut k) in keys {
-        if k.cred_id() == result.cred_id() {
-            k.update_credential(&result);
-            sqlx::query("UPDATE passkeys SET credential = $2, last_used_at = now() WHERE id = $1")
-                .bind(id)
-                .bind(serde_json::to_value(&k).map_err(anyhow::Error::from)?)
-                .execute(&state.db)
-                .await?;
-        }
-    }
+    key.update_credential(&result);
+    sqlx::query("UPDATE passkeys SET credential = $2, last_used_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(serde_json::to_value(&key).map_err(anyhow::Error::from)?)
+        .execute(&state.db)
+        .await?;
     let user = User::by_id(&state.db, user_id).await?.ok_or_else(|| bad("That passkey isn't recognized."))?;
     let (jar, to) = browser::finish_login_target(&state, jar, &user).await?;
     Ok((jar, Json(json!({ "redirect": to }))).into_response())
