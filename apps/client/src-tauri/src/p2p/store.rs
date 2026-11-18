@@ -33,8 +33,6 @@ pub struct PeerInfo {
     /// Last successful sync with this peer (ms), 0 if never.
     pub last_seen: i64,
     pub last_error: String,
-    /// How the last successful sync reached it: "lan", "direct", "relay", or "" if unknown.
-    pub path: String,
 }
 
 pub struct Page {
@@ -167,8 +165,22 @@ impl Store {
     /// Trust `node_id` as one of my devices. Written as a synced `peer` record, so every
     /// device in the group learns about it.
     pub fn add_peer(&self, node_id: &str, name: &str) -> anyhow::Result<()> {
+        self.add_peer_at(node_id, name, None)
+    }
+
+    /// Trust `node_id`, with the address it was reached at (`EndpointAddr` JSON). The
+    /// address goes in first, under the same lock: the peer record ships it as a dialing
+    /// hint, and a pull that saw the record without it would never get it later.
+    pub fn add_peer_at(&self, node_id: &str, name: &str, addr: Option<&str>) -> anyhow::Result<()> {
         let now = now_ms();
-        self.db().execute(
+        let db = self.db();
+        if let Some(addr) = addr {
+            db.execute(
+                "INSERT INTO peer_state(node_id, addr) VALUES(?1, ?2) ON CONFLICT(node_id) DO UPDATE SET addr=?2",
+                params![node_id, addr],
+            )?;
+        }
+        db.execute(
             "INSERT INTO peers(node_id, name, added_at, updated_at, device_id, deleted) VALUES(?1,?2,?3,?3,?4,0)
              ON CONFLICT(node_id) DO UPDATE SET name=?2, updated_at=?3, device_id=?4, deleted=0",
             params![node_id, name, now, self.device_id],
@@ -198,8 +210,7 @@ impl Store {
     pub fn peers(&self, me: &str) -> anyhow::Result<Vec<PeerInfo>> {
         let db = self.db();
         let mut stmt = db.prepare(
-            "SELECT p.node_id, p.name, p.added_at, COALESCE(s.last_seen, 0), COALESCE(s.last_error, ''),
-                    COALESCE(s.path, '')
+            "SELECT p.node_id, p.name, p.added_at, COALESCE(s.last_seen, 0), COALESCE(s.last_error, '')
              FROM peers p LEFT JOIN peer_state s ON s.node_id=p.node_id
              WHERE p.deleted=0 AND p.node_id<>?1 ORDER BY p.name COLLATE NOCASE",
         )?;
@@ -210,7 +221,6 @@ impl Store {
                 added_at: r.get(2)?,
                 last_seen: r.get(3)?,
                 last_error: r.get(4)?,
-                path: r.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -227,14 +237,6 @@ impl Store {
         self.db().execute(
             "INSERT INTO peer_state(node_id, addr) VALUES(?1, ?2) ON CONFLICT(node_id) DO UPDATE SET addr=?2",
             params![node_id, addr],
-        )?;
-        Ok(())
-    }
-
-    pub fn set_peer_path(&self, node_id: &str, path: &str) -> anyhow::Result<()> {
-        self.db().execute(
-            "INSERT INTO peer_state(node_id, path) VALUES(?1, ?2) ON CONFLICT(node_id) DO UPDATE SET path=?2",
-            params![node_id, path],
         )?;
         Ok(())
     }

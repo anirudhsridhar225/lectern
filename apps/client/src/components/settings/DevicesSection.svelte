@@ -1,12 +1,12 @@
 <script lang="ts">
-  // Settings → Devices: pair devices directly (no account), see how each one is
-  // reached, and choose which network paths Lectern may use.
+  // Settings → Devices: pair devices on the same network (no account) and sync them
+  // when you choose to. Nothing syncs on its own.
   import { onMount } from "svelte";
   import Icon from "../common/Icon.svelte";
   import Dialog from "../common/Dialog.svelte";
   import Switch from "../common/Switch.svelte";
   import {
-    api, onPairEvent, type DevicesStatus, type Invite, type NearbyDevice, type NetConfig, type PeerInfo,
+    api, onPairEvent, type DevicesStatus, type Invite, type NearbyDevice, type PeerInfo,
   } from "../../lib/api";
   import { onSyncDone, syncNow } from "../../lib/sync";
   import { toast, confirmDialog } from "../../lib/ui.svelte";
@@ -266,6 +266,13 @@
       syncing = false;
       await load();
     }
+    const failed = peers.filter((p) => p.last_error);
+    if (!peers.length) return;
+    if (failed.length === peers.length) {
+      toast("Couldn't reach your other devices. Are they on this Wi-Fi with Lectern open?", "error");
+    } else {
+      toast(failed.length ? `Synced, but ${failed.length} device${failed.length === 1 ? " was" : "s were"} out of reach` : "Synced", "success");
+    }
   }
 
   async function revoke(p: PeerInfo) {
@@ -284,52 +291,6 @@
       toast(`Couldn't remove the device: ${errMsg(err)}`, "error");
     }
   }
-
-  const pathLabel: Record<PeerInfo["path"], string> = {
-    lan: "Same network",
-    direct: "Direct",
-    relay: "Via relay",
-    "": "",
-  };
-
-  // ---- network ----
-  const internetMode = $derived(status?.net.internet.mode ?? "public");
-  let relayDraft = $state("");
-  let editingRelay = $state(false);
-
-  async function saveNet(net: NetConfig) {
-    try {
-      await api.p2pSetNet(net);
-      await load();
-    } catch (err) {
-      toast(`Couldn't change network settings: ${errMsg(err)}`, "error");
-    }
-  }
-
-  function setLan(lan: boolean) {
-    if (status) saveNet({ ...status.net, lan });
-  }
-
-  function setInternet(mode: "public" | "custom" | "off") {
-    if (!status) return;
-    if (mode === "custom") {
-      const cur = status.net.internet;
-      relayDraft = cur.mode === "custom" ? cur.url : "";
-      editingRelay = true;
-      return;
-    }
-    editingRelay = false;
-    saveNet({ ...status.net, internet: { mode } });
-  }
-
-  async function saveRelay(e: Event) {
-    e.preventDefault();
-    if (!status) return;
-    await saveNet({ ...status.net, internet: { mode: "custom", url: relayDraft.trim() } });
-    editingRelay = false;
-  }
-
-  const relayUrl = $derived(status?.net.internet.mode === "custom" ? status.net.internet.url : "");
 </script>
 
 <section>
@@ -349,7 +310,7 @@
             {#if !peers.length}
               Not paired with anything yet.
             {:else}
-              Syncs directly with {peers.length} other device{peers.length === 1 ? "" : "s"}.
+              Paired with {peers.length} other device{peers.length === 1 ? "" : "s"}. Syncs when you tap Sync now.
             {/if}
           </span>
         </div>
@@ -362,10 +323,7 @@
         {#each peers as p (p.node_id)}
           <li class="row">
             <div class="text">
-              <strong>
-                {p.name || "Unnamed device"}
-                {#if p.path}<span class="path {p.path}">{pathLabel[p.path]}</span>{/if}
-              </strong>
+              <strong>{p.name || "Unnamed device"}</strong>
               <span title={p.last_seen ? fullDate(p.last_seen) : undefined}>
                 {p.last_seen ? `Synced ${timeAgo(p.last_seen, now)}` : "Not synced yet"}
               </span>
@@ -377,64 +335,23 @@
       </ul>
     {:else}
       <p class="hint">
-        Pair your phone, tablet or another computer and they keep each other up to date: directly over your
-        Wi-Fi, or across the internet through an encrypted relay. No account, and nothing stored on a server.
+        Pair your phone, tablet or another computer on the same Wi-Fi. Then tap Sync now whenever you want
+        your books, progress and feeds on both: they go straight from one device to the other. No account,
+        and nothing stored on a server.
       </p>
     {/if}
 
     <div class="buttons">
-      <button class="btn btn-primary" type="button" onclick={openInvite}><Icon name="plus" size={16} /> Pair a device</button>
-      <button class="btn" type="button" onclick={openJoin}>Join a device</button>
       {#if peers.length}
-        <button class="btn" type="button" onclick={syncAll} disabled={syncing}>
+        <button class="btn btn-primary" type="button" onclick={syncAll} disabled={syncing}>
           <Icon name="refresh" size={16} class={syncing ? "spin" : ""} /> {syncing ? "Syncing…" : "Sync now"}
         </button>
       {/if}
+      <button class="btn" class:btn-primary={!peers.length} type="button" onclick={openInvite}><Icon name="plus" size={16} /> Pair a device</button>
+      <button class="btn" type="button" onclick={openJoin}>Join a device</button>
     </div>
   </div>
 
-  <div class="card net">
-    <div class="row">
-      <div class="text">
-        <strong>Local network</strong>
-        <span>Find your devices on the same Wi-Fi. Works without internet.</span>
-      </div>
-      <Switch label="Local network" checked={status?.net.lan ?? true} onchange={setLan} disabled={!status} />
-    </div>
-    <div class="row wrap-row">
-      <div class="text">
-        <strong>Internet</strong>
-        <span>
-          {#if internetMode === "off"}
-            Off: devices only sync on the same network.
-          {:else if internetMode === "custom"}
-            Through your own relay{relayUrl ? ` (${relayUrl.replace(/^https?:\/\//, "")})` : ""}.
-          {:else}
-            Reach your devices anywhere. Relayed traffic is end-to-end encrypted.
-          {/if}
-        </span>
-      </div>
-      <div class="seg" role="group" aria-label="Internet connections">
-        <button class:active={internetMode === "public" && !editingRelay} onclick={() => setInternet("public")}>Public relays</button>
-        <button class:active={internetMode === "custom" || editingRelay} onclick={() => setInternet("custom")}>Own relay</button>
-        <button class:active={internetMode === "off" && !editingRelay} onclick={() => setInternet("off")}>Off</button>
-      </div>
-    </div>
-    {#if editingRelay}
-      <form class="relay" onsubmit={saveRelay}>
-        <label class="field">
-          <span>Relay URL</span>
-          <input class="input" type="url" inputmode="url" autocapitalize="off" spellcheck="false"
-            placeholder="https://relay.example.com" bind:value={relayDraft} data-autofocus />
-          <small>An <code>iroh-relay</code> server you run. Every device needs the same setting.</small>
-        </label>
-        <div class="buttons">
-          <button class="btn btn-primary small" type="submit" disabled={!relayDraft.trim()}>Use this relay</button>
-          <button class="btn small" type="button" onclick={() => (editingRelay = false)}>Cancel</button>
-        </div>
-      </form>
-    {/if}
-  </div>
 </section>
 
 {#snippet compareView(c: Compare)}
@@ -462,7 +379,7 @@
     <div class="invite">
       <p class="hint">
         On the other device, open <strong>Settings → Devices → Join a device</strong> and pick
-        <strong>{status?.name ?? "this device"}</strong>. Not on the same Wi-Fi? Scan this QR code or paste the key.
+        <strong>{status?.name ?? "this device"}</strong>. Or scan this QR code, or paste the key.
       </p>
       {#if pairError}<div class="err" role="alert"><Icon name="alert" size={15} /> {pairError}</div>{/if}
       <div class="qr" class:faded={expired || !invite}>
@@ -547,26 +464,14 @@
 </Dialog>
 
 <style>
-  .net { margin-top: 10px; }
+  
   .peers { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
   .peers .row { padding: 12px 0; border-bottom: 1px solid var(--border); }
   .peers .row:last-child { border-bottom: none; padding-bottom: 0; }
-  .text strong { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .path {
-    font-size: 11px; font-weight: 650; padding: 2px 7px; border-radius: 999px;
-    background: var(--bg-sunken); color: var(--fg-muted); border: 1px solid var(--border);
-  }
-  .path.lan { color: var(--fg); }
-  .path.relay { border-style: dashed; }
+
   .rename { display: flex; gap: 8px; align-items: center; flex: 1; }
   .rename .input { flex: 1; min-width: 0; }
-  /* Segmented controls keep their labels on one line and drop below the text when tight. */
-  .wrap-row { flex-wrap: wrap; }
-  .wrap-row .text { flex: 1 1 220px; }
-  .wrap-row .seg { flex: none; }
-  .wrap-row .seg button { white-space: nowrap; }
-  .relay { display: flex; flex-direction: column; gap: 10px; }
-  .relay code { font-size: 11.5px; }
+
 
   .invite { display: flex; flex-direction: column; align-items: center; gap: 14px; }
   .invite .hint { text-align: center; }

@@ -93,7 +93,6 @@ pub fn run() {
             p2p::commands::p2p_sync_now,
             p2p::commands::p2p_revoke,
             p2p::commands::p2p_set_device_name,
-            p2p::commands::p2p_set_net,
             p2p::commands::p2p_set_pairing_open,
             p2p::commands::p2p_nearby,
             p2p::commands::p2p_pair_nearby,

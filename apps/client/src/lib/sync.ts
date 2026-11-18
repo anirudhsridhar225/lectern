@@ -1,16 +1,11 @@
-// Background sync orchestration. Call startSync() once at app start; call
-// scheduleSync() after any local change that should be pushed (debounced 3s).
+// Sync runs when the user asks for it (syncNow), never on a timer or after each change.
+// startSync() only listens for results: another device syncing with this one, sign-in.
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { api, hooks, onAuthChanged, onP2pSynced, type AuthEvent, type SyncResult } from "./api";
+import { api, onAuthChanged, onP2pSynced, type AuthEvent, type SyncResult } from "./api";
 import { confirmDialog, toast } from "./ui.svelte";
 import { errMsg } from "./util";
 import { dataVersion } from "./nav.svelte";
 
-const INTERVAL = 5 * 60_000;
-const DEBOUNCE = 3_000;
-
-let timer: ReturnType<typeof setTimeout> | undefined;
-let loop: ReturnType<typeof setInterval> | undefined;
 let running: Promise<SyncResult | null> | null = null;
 let configured: boolean | null = null;
 const unlisteners: UnlistenFn[] = [];
@@ -70,28 +65,12 @@ export function syncNow(): Promise<SyncResult | null> {
   return running;
 }
 
-/** Debounced sync after a local change. Errors are swallowed (shown in Settings). */
-export function scheduleSync(delay = DEBOUNCE) {
-  clearTimeout(timer);
-  timer = setTimeout(() => {
-    if (running) {
-      // A sync is in flight and may have missed this change: go again after it.
-      running.finally(() => scheduleSync(0));
-      return;
-    }
-    syncNow().catch(() => {});
-  }, delay);
-}
-
-/** Start periodic sync (every 5 min, and when the app becomes visible again). */
+/** Listen for sync results that arrive without the user asking on this device. */
 export function startSync() {
   stopSync();
-  hooks.onLocalChange = () => scheduleSync();
-  loop = setInterval(() => syncNow().catch(() => {}), INTERVAL);
-  document.addEventListener("visibilitychange", onVisible);
-  // Rust asks for a sync after sign-in; sign-in/out changes whether sync runs at all.
-  listen("sync-requested", () => scheduleSync(0)).then((u) => unlisteners.push(u));
-  // Paired devices pushed changes (or book files arrived) in the background.
+  // Rust asks for a sync right after sign-in.
+  listen("sync-requested", () => syncNow().catch(() => {})).then((u) => unlisteners.push(u));
+  // A paired device synced with this one (or files arrived): refresh what's on screen.
   onP2pSynced(() => {
     dataVersion.n++;
     listeners.forEach((f) => f());
@@ -101,9 +80,6 @@ export function startSync() {
 
 export function stopSync() {
   unlisteners.splice(0).forEach((u) => u());
-  clearInterval(loop);
-  clearTimeout(timer);
-  document.removeEventListener("visibilitychange", onVisible);
 }
 
 /** Sign-in results arrive from the browser redirect, whatever screen is open. */
@@ -128,16 +104,4 @@ async function onAuth(e: AuthEvent) {
       toast(`Couldn't switch accounts: ${errMsg(err)}`, "error");
     }
   }
-}
-
-let lastVisibleSync = 0;
-function onVisible() {
-  if (document.visibilityState === "hidden") {
-    // App going to background (mobile): push pending progress right away.
-    scheduleSync(0);
-    return;
-  }
-  if (Date.now() - lastVisibleSync < 60_000) return;
-  lastVisibleSync = Date.now();
-  scheduleSync(500);
 }

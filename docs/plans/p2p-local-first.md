@@ -218,9 +218,17 @@ Phase 3 ships as separate PRs into `p2p`:
     Apple's multicast entitlement (see docs/ios.md). Untested, since there's no Mac here.
   - Gate: `mdns_code_pairing_*` multi-node tests, the UI e2e for both roles, and the
     Android APK on an emulator (Keystore round trip, same identity after a restart).
-- **3c (next): cut to the scope above.** Remove relays and the Internet setting, and the
-  periodic and on-change auto-sync. Sync runs only from the Sync button (and once right
-  after pairing). Drop the `relay_` CI job.
+- **3c: cut to the scope above.** The node is LAN only: relays off, no n0 address
+  lookup, mDNS always on while it runs, and the Internet/LAN settings are gone. The
+  auto-sync loop, the 3 s on-change debounce, the 5-minute timer and the sync on
+  foreground/startup are gone too. A round runs only from **Sync now**, once right after
+  pairing, and on the other device when it's poked: after its pull, the device that
+  synced pokes its peer, which pulls back once without poking again. One tap therefore
+  updates both. Book files come along with a sync, and the download policy now defaults
+  to *auto* on phones too, so the book is on the second device afterwards. The per-peer
+  path badge and the `relay_` tests and CI step are removed. Gate:
+  `lan_book_and_progress_arrive_when_the_user_syncs_and_not_before` (import, read, pair,
+  read more, nothing moves, one Sync moves both ways, no bounce) plus the UI e2e.
 - **3d:** remove accounts from the client, plus the desktop ↔ Android checklist on real
   devices (needs the user's phone and network).
 - ~~`lectern-node`~~ and ~~phase 4~~ dropped (2026-11-15).

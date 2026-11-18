@@ -4,7 +4,6 @@
   import { onMount } from "svelte";
   import Switch from "../common/Switch.svelte";
   import { api, type DownloadPolicy, type SyncCategory, type SyncScope, type SyncSettings } from "../../lib/api";
-  import { scheduleSync } from "../../lib/sync";
   import { toast } from "../../lib/ui.svelte";
   import { errMsg } from "../../lib/util";
 
@@ -30,8 +29,6 @@
     try {
       await api.setSyncCategory(kind, on);
       await load();
-      // Turning one back on catches up from the other devices right away.
-      if (on) scheduleSync(0);
     } catch (e) {
       toast(`Couldn't change that: ${errMsg(e)}`, "error");
     }
@@ -50,14 +47,13 @@
     try {
       await api.setDownloadPolicy(policy);
       await load();
-      if (policy === "auto") scheduleSync(0);
     } catch (e) {
       toast(`Couldn't change that: ${errMsg(e)}`, "error");
     }
   }
 
   const policyHint: Record<DownloadPolicy, string> = {
-    auto: "Every book is downloaded as soon as another device has it.",
+    auto: "Book files come along when you sync, so they're here afterwards.",
     on_open: "A book downloads the first time you open it here. Saves space.",
     never: "This device keeps the list and your progress, but never the files.",
   };

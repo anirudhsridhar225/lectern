@@ -1,15 +1,13 @@
 //! Tauri commands for Settings → Devices. The node starts lazily: on launch only if this
 //! device already has peers, otherwise the first time the user opens pairing. Until then
 //! Lectern opens no sockets and publishes nothing.
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use super::{CodeSession, NearbyDevice, NetConfig, Node, PeerInfo, Store, SyncReport};
+use super::{CodeSession, NearbyDevice, Node, PeerInfo, Store, SyncReport};
 use crate::{error::Result, state::AppState};
-
-const AUTO_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
 
 fn store(state: &AppState) -> Arc<Store> {
     Arc::new(Store::new(
@@ -20,18 +18,29 @@ fn store(state: &AppState) -> Arc<Store> {
     ))
 }
 
-/// The running node, starting it if needed.
+/// The running node, starting it if needed. It only listens: it syncs when the user
+/// taps Sync, after pairing, or when a paired device that just synced pokes it.
 pub async fn ensure_node(app: &AppHandle) -> anyhow::Result<Arc<Node>> {
     let state = app.state::<AppState>();
     let mut slot = state.p2p.lock().await;
     if let Some(node) = slot.as_ref() {
         return Ok(node.clone());
     }
-    let net = NetConfig::load(&state.db())?;
-    let node = Node::spawn(store(&state), &net).await?;
+    let node = Node::spawn(store(&state)).await?;
+    // Pulls that another device started: refresh the UI if anything arrived.
+    let mut synced = node.sync_events();
     let handle = app.clone();
-    node.spawn_auto_sync(AUTO_SYNC_EVERY, move |report| {
-        let _ = handle.emit("p2p-synced", report.clone());
+    tauri::async_runtime::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            match synced.recv().await {
+                Ok(report) => {
+                    let _ = handle.emit("p2p-synced", report);
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
     });
     // Code pairing: prompts ("does this code match?") and results, for both roles.
     let mut events = node.pair_events();
@@ -75,7 +84,6 @@ pub struct DevicesStatus {
     /// This device's iroh node id, `None` while P2P hasn't started.
     node_id: Option<String>,
     name: String,
-    net: NetConfig,
     peers: Vec<PeerInfo>,
 }
 
@@ -87,7 +95,6 @@ pub async fn p2p_status(state: State<'_, AppState>) -> Result<DevicesStatus> {
     Ok(DevicesStatus {
         peers: store.peers(me.as_deref().unwrap_or_default())?,
         name: store.device_name()?,
-        net: NetConfig::load(&state.db())?,
         node_id: me,
     })
 }
@@ -129,36 +136,21 @@ pub async fn p2p_pair(app: AppHandle, ticket: String) -> Result<String> {
 pub async fn p2p_sync_now(state: State<'_, AppState>) -> Result<Option<SyncReport>> {
     let node = state.p2p.lock().await.clone();
     match node {
-        Some(node) => Ok(Some(node.sync_all().await?)),
+        Some(node) => Ok(Some(node.sync_now().await?)),
         None => Ok(None),
     }
 }
 
 #[tauri::command]
 pub async fn p2p_revoke(state: State<'_, AppState>, node_id: String) -> Result<()> {
+    // Other devices hear about it at their next sync.
     store(&state).revoke_peer(&node_id)?;
-    if let Some(node) = state.p2p.lock().await.as_ref() {
-        node.wake();
-    }
     Ok(())
 }
 
 #[tauri::command]
 pub fn p2p_set_device_name(state: State<'_, AppState>, name: String) -> Result<()> {
     store(&state).set_device_name(&name)?;
-    Ok(())
-}
-
-/// Save network settings and restart the node (if running) so they take effect.
-#[tauri::command]
-pub async fn p2p_set_net(app: AppHandle, net: NetConfig) -> Result<()> {
-    let state = app.state::<AppState>();
-    net.save(&state.db())?;
-    let old = state.p2p.lock().await.take();
-    if let Some(old) = old {
-        old.shutdown().await;
-        ensure_node(&app).await?;
-    }
     Ok(())
 }
 

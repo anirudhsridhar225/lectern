@@ -63,8 +63,6 @@ export interface RefreshResult {
 }
 
 /** Called after any local mutation that should be synced (set by lib/sync.ts). */
-export const hooks = { onLocalChange: () => {} };
-const changed = <T>(p: Promise<T>) => p.then((v) => (hooks.onLocalChange(), v));
 
 /** Linux only can report unavailable: no Secret Service keyring is running. */
 export interface SecretStoreStatus {
@@ -95,16 +93,16 @@ export const api = {
   // ---------- Library ----------
   listBooks: () => invoke<Book[]>("list_books"),
   /** `path` is whatever the dialog plugin returned (file path, or content:// URI on Android). */
-  importBook: (path: string) => changed(invoke<Book>("import_book", { path })),
+  importBook: (path: string) => invoke<Book>("import_book", { path }),
   /** Raw file bytes. Downloads from the sync server first if not on this device. */
   bookFile: async (id: string) => new Uint8Array(await invoke<ArrayBuffer>("book_file", { id })),
   /** Set title/author/cover (cover = data: URL of a small JPEG, ~300px wide). */
   updateBookMeta: (id: string, meta: { title?: string; author?: string; cover?: string }) =>
-    changed(invoke<void>("update_book_meta", { id, title: meta.title, author: meta.author, cover: meta.cover })),
+    invoke<void>("update_book_meta", { id, title: meta.title, author: meta.author, cover: meta.cover }),
   /** progress 0..1; location = page number (PDF, as string) or EPUB CFI. */
   updateBookProgress: (id: string, progress: number, location: string) =>
-    changed(invoke<void>("update_book_progress", { id, progress, location })),
-  deleteBook: (id: string) => changed(invoke<void>("delete_book", { id })),
+    invoke<void>("update_book_progress", { id, progress, location }),
+  deleteBook: (id: string) => invoke<void>("delete_book", { id }),
 
   // ---------- Account + sync ----------
   getAccount: () => invoke<AccountInfo>("get_account"),
@@ -124,11 +122,11 @@ export const api = {
   p2pCreateInvite: () => invoke<Invite>("p2p_create_invite"),
   /** Join the device that showed `ticket`. Resolves to its name. */
   p2pPair: (ticket: string) => invoke<string>("p2p_pair", { ticket }),
-  /** Null while P2P isn't running (never paired). */
+  /** Pull from every paired device (and they pull back), then fetch book files under the
+   *  download policy. Null while P2P isn't running (never paired). */
   p2pSyncNow: () => invoke<P2pSyncReport | null>("p2p_sync_now"),
   p2pRevoke: (nodeId: string) => invoke<void>("p2p_revoke", { nodeId }),
   p2pSetDeviceName: (name: string) => invoke<void>("p2p_set_device_name", { name }),
-  p2pSetNet: (net: NetConfig) => invoke<void>("p2p_set_net", { net }),
   /** While "Pair a device" is open: accept code pairing and show up under Nearby elsewhere. */
   p2pSetPairingOpen: (open: boolean) => invoke<void>("p2p_set_pairing_open", { open }),
   /** Devices on this network with "Pair a device" open. Starts P2P if needed. */
@@ -146,7 +144,7 @@ export const api = {
   setDownloadPolicy: (policy: DownloadPolicy) => invoke<void>("set_download_policy", { policy }),
   /** "Keep on this device only" (local) or sync it (synced). */
   setScope: (kind: "feed" | "book", id: string, scope: SyncScope) =>
-    changed(invoke<void>("set_scope", { kind, id, scope })),
+    invoke<void>("set_scope", { kind, id, scope }),
   /** Delete this device's copy of the file; refused if it might be the last copy. */
   removeDownload: (id: string) => invoke<void>("remove_download", { id }),
 };
@@ -157,19 +155,11 @@ export interface PeerInfo {
   added_at: number;
   last_seen: number; // ms, 0 = never synced
   last_error: string;
-  path: "" | "lan" | "direct" | "relay";
-}
-
-export interface NetConfig {
-  /** Find devices on the local network (mDNS). */
-  lan: boolean;
-  internet: { mode: "public" } | { mode: "custom"; url: string } | { mode: "off" };
 }
 
 export interface DevicesStatus {
   node_id: string | null; // null until P2P has started on this device
   name: string;
-  net: NetConfig;
   peers: PeerInfo[];
 }
 
@@ -215,7 +205,7 @@ export interface SyncSettings {
   download_policy: DownloadPolicy;
 }
 
-/** P2P pulled changes or downloaded files in the background. */
+/** Another device synced with this one (its Sync button), or pairing finished. */
 export function onP2pSynced(fn: (r: P2pSyncReport) => void): Promise<UnlistenFn> {
   return listen<P2pSyncReport>("p2p-synced", (e) => fn(e.payload));
 }
