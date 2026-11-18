@@ -13,7 +13,6 @@ use axum::{
 };
 use axum_extra::extract::{cookie::SameSite, PrivateCookieJar};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono::Utc;
 use jsonwebtoken::{jwk::JwkSet, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
@@ -145,7 +144,7 @@ impl Provider {
                     aud: &'a str,
                     sub: &'a str,
                 }
-                let now = Utc::now().timestamp();
+                let now = util::now();
                 let mut h = Header::new(Algorithm::ES256);
                 h.kid = Some(a.key_id.clone());
                 let c = C {
@@ -192,7 +191,7 @@ pub async fn start(
         nonce: util::random_token(),
         verifier: util::random_token(),
         link: q.link,
-        exp: Utc::now().timestamp() + FLOW_TTL_SECS,
+        exp: util::now() + FLOW_TTL_SECS,
     };
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(flow.verifier.as_bytes()));
     let mut url = url::Url::parse(&p.auth_url)?;
@@ -289,7 +288,7 @@ async fn callback(
     params: CallbackParams,
 ) -> WebResult<Response> {
     let flow: Flow = browser::get_json(&jar, FLOW_COOKIE)
-        .filter(|f: &Flow| f.provider == provider && f.exp > Utc::now().timestamp())
+        .filter(|f: &Flow| f.provider == provider && f.exp > util::now())
         .ok_or_else(|| WebError::bad_request("This sign-in attempt expired. Please try again."))?;
     let jar = browser::remove(jar, FLOW_COOKIE);
     if params.error.is_some() {

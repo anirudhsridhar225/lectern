@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub async fn connect(url: &str) -> anyhow::Result<PgPool> {
@@ -17,7 +17,7 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
 pub struct User {
     pub id: Uuid,
     pub email: Option<String>,
-    pub email_verified_at: Option<DateTime<Utc>>,
+    pub email_verified_at: Option<OffsetDateTime>,
     pub password_hash: Option<String>,
     pub display_name: String,
     pub session_epoch: i32,

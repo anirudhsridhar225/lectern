@@ -17,7 +17,7 @@ axum-extra = { version = "0.12", features = ["cookie-private", "form"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "set-header"] }
 tower_governor = "0.8"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "time", "json", "migrate", "macros"] }
 askama = "0.16"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls", "hostname"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -29,8 +29,7 @@ sha2 = "0.11"
 hex = "0.4"
 base64 = "0.23"
 uuid = { version = "1", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
-time = "0.3"
+time = { version = "0.3", features = ["formatting", "macros"] }
 url = "2"
 thiserror = "2"
 tracing = "0.1"
