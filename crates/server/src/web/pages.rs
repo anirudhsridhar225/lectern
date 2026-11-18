@@ -1,5 +1,6 @@
 use askama::Template;
 use axum_extra::extract::PrivateCookieJar;
+use time::{macros::format_description, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use crate::{
@@ -156,13 +157,15 @@ pub struct Account {
     pub linkable: Vec<ProviderLink>,
 }
 
-fn day(t: chrono::DateTime<chrono::Utc>) -> String {
-    t.format("%b %-d, %Y").to_string()
+/// "Nov 7, 2026", in UTC.
+fn day(t: OffsetDateTime) -> String {
+    let f = format_description!("[month repr:short] [day padding:none], [year]");
+    t.to_offset(UtcOffset::UTC).format(f).unwrap_or_default()
 }
 
 impl Account {
     pub async fn load(state: &AppState, user: &User) -> anyhow::Result<Self> {
-        type Row = (Uuid, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>);
+        type Row = (Uuid, String, OffsetDateTime, Option<OffsetDateTime>);
         let pk: Vec<Row> = sqlx::query_as(
             "SELECT id, name, created_at, last_used_at FROM passkeys WHERE user_id = $1 ORDER BY created_at",
         )
@@ -202,4 +205,18 @@ impl Account {
 #[template(path = "delete.html")]
 pub struct DeleteAccount {
     pub label: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn day_is_short_month_unpadded_day_year_in_utc() {
+        assert_eq!(day(datetime!(2026-11-07 09:30 UTC)), "Nov 7, 2026");
+        assert_eq!(day(datetime!(2026-01-31 23:59 UTC)), "Jan 31, 2026");
+        // Stored with another offset: shown as the UTC day.
+        assert_eq!(day(datetime!(2026-03-01 01:00 +05:30)), "Feb 28, 2026");
+    }
 }

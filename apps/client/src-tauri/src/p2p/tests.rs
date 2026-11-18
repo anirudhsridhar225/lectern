@@ -455,9 +455,8 @@ async fn mdns_code_pairing_cancelled_on_either_side_or_closed_adds_no_peer() {
 const MB: usize = 1024 * 1024;
 
 fn random_bytes(n: usize) -> Vec<u8> {
-    use rand::RngCore;
     let mut v = vec![0u8; n];
-    rand::thread_rng().fill_bytes(&mut v);
+    rand::fill(&mut v[..]);
     v
 }
 

@@ -3,8 +3,8 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::{DateTime, Utc};
 use lectern_proto::{Me, SessionInfo};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -21,7 +21,7 @@ pub async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json
 }
 
 pub async fn sessions(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Vec<SessionInfo>>> {
-    let rows: Vec<(Uuid, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
         "SELECT id, device_name, created_at, last_used_at FROM sessions
          WHERE user_id = $1 AND revoked_at IS NULL ORDER BY last_used_at DESC",
     )

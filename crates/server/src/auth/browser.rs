@@ -5,11 +5,10 @@ use axum_extra::extract::{
     cookie::{Cookie, SameSite},
     PrivateCookieJar,
 };
-use chrono::Utc;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{app::AppState, auth::oauth, db::User, error::WebResult};
+use crate::{app::AppState, auth::oauth, db::User, error::WebResult, util};
 
 const LOGIN: &str = "lectern_login";
 const AUTHZ: &str = "lectern_authz";
@@ -67,14 +66,14 @@ pub fn remove(jar: PrivateCookieJar, name: &'static str) -> PrivateCookieJar {
 /// The user signed in on this browser, if the cookie is valid and not invalidated.
 pub async fn current_user(state: &AppState, jar: &PrivateCookieJar) -> anyhow::Result<Option<User>> {
     let Some(c) = get_json::<LoginCookie>(jar, LOGIN) else { return Ok(None) };
-    if c.exp < Utc::now().timestamp() {
+    if c.exp < util::now() {
         return Ok(None);
     }
     Ok(User::by_id(&state.db, c.uid).await?.filter(|u| u.session_epoch == c.epoch))
 }
 
 pub fn set_login(state: &AppState, jar: PrivateCookieJar, user: &User) -> PrivateCookieJar {
-    let v = LoginCookie { uid: user.id, epoch: user.session_epoch, exp: Utc::now().timestamp() + LOGIN_TTL_SECS };
+    let v = LoginCookie { uid: user.id, epoch: user.session_epoch, exp: util::now() + LOGIN_TTL_SECS };
     jar.add(cookie(state, LOGIN, serde_json::to_string(&v).unwrap(), LOGIN_TTL_SECS, SameSite::Lax))
 }
 
@@ -83,12 +82,12 @@ pub fn clear_login(jar: PrivateCookieJar) -> PrivateCookieJar {
 }
 
 pub fn set_authz(state: &AppState, jar: PrivateCookieJar, mut req: AuthzRequest) -> PrivateCookieJar {
-    req.exp = Utc::now().timestamp() + AUTHZ_TTL_SECS;
+    req.exp = util::now() + AUTHZ_TTL_SECS;
     jar.add(cookie(state, AUTHZ, serde_json::to_string(&req).unwrap(), AUTHZ_TTL_SECS, SameSite::Lax))
 }
 
 pub fn authz(jar: &PrivateCookieJar) -> Option<AuthzRequest> {
-    get_json::<AuthzRequest>(jar, AUTHZ).filter(|r| r.exp > Utc::now().timestamp())
+    get_json::<AuthzRequest>(jar, AUTHZ).filter(|r| r.exp > util::now())
 }
 
 /// Called after any successful sign-in on the hosted pages. Signs the browser in

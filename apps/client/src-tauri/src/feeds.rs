@@ -344,7 +344,7 @@ fn parse_feed(bytes: &[u8], feed_url: &str) -> anyhow::Result<ParsedFeed> {
                 guid: e.id,
                 title: e.title.map(|t| t.content).unwrap_or_default(),
                 link,
-                author: e.authors.first().map(|a| a.name.clone()).unwrap_or_default(),
+                author: e.authors.first().and_then(|a| a.name.clone()).unwrap_or_default(),
                 summary: e.summary.map(|t| t.content).unwrap_or_default(),
                 content: e.content.and_then(|c| c.body).unwrap_or_default(),
                 image,
@@ -569,7 +569,7 @@ fn parse_opml(opml: &str) -> anyhow::Result<Vec<OpmlFeed>> {
                     Event::Empty(e) => (e, false),
                     _ => unreachable!(),
                 };
-                if e.name().as_ref() != b"outline" {
+                if e.name().as_ref() != "outline" {
                     if is_start {
                         folders.push(None);
                     }
@@ -578,15 +578,11 @@ fn parse_opml(opml: &str) -> anyhow::Result<Vec<OpmlFeed>> {
                 let mut xml_url = None;
                 let mut title = String::new();
                 for a in e.attributes().flatten() {
-                    // feed-rs enables quick-xml's `encoding` feature, so values go through the decoder.
-                    let v = a
-                        .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
+                    let v = a.normalized_value(XmlVersion::Implicit1_0).map(|v| v.to_string()).unwrap_or_default();
                     match a.key.as_ref() {
-                        b"xmlUrl" => xml_url = Some(v),
-                        b"title" => title = v,
-                        b"text" if title.is_empty() => title = v,
+                        "xmlUrl" => xml_url = Some(v),
+                        "title" => title = v,
+                        "text" if title.is_empty() => title = v,
                         _ => {}
                     }
                 }
