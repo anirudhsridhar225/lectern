@@ -136,7 +136,7 @@ fn claims(
     verified: Value,
     nonce: &str,
 ) -> Value {
-    let now = chrono::Utc::now().timestamp();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let mut c = json!({
         "iss": format!("{}/{provider}", m.base), "aud": client_id, "sub": sub,
         "iat": now, "exp": now + 600, "nonce": nonce, "email_verified": verified,

@@ -1,5 +1,4 @@
 //! App sessions: short-lived JWT access tokens plus rotating refresh tokens.
-use chrono::Utc;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -22,7 +21,7 @@ pub struct Claims {
 }
 
 pub fn issue_access(state: &AppState, user_id: Uuid, session_id: Uuid) -> anyhow::Result<String> {
-    let now = Utc::now().timestamp();
+    let now = util::now();
     let claims = Claims {
         sub: user_id,
         sid: session_id,
