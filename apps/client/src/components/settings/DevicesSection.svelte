@@ -260,8 +260,9 @@
     syncing = true;
     try {
       await syncNow();
-    } catch {
-      // Server errors show under Sync server; device errors show per device below.
+    } catch (e) {
+      toast(`Couldn't sync: ${errMsg(e)}`, "error");
+      return;
     } finally {
       syncing = false;
       await load();

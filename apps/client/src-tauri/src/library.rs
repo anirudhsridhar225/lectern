@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use tauri::{ipc::Response, AppHandle, State};
 use tauri_plugin_fs::FsExt;
 
-use crate::{db::now_ms, error::Result, state::AppState, sync};
+use crate::{db::now_ms, error::Result, state::AppState};
 
 #[derive(Serialize, Clone)]
 pub struct Book {
@@ -121,7 +121,7 @@ pub async fn import_book(app: AppHandle, state: State<'_, AppState>, path: Strin
 }
 
 #[tauri::command]
-pub async fn book_file(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Response> {
+pub async fn book_file(state: State<'_, AppState>, id: String) -> Result<Response> {
     let (kind, local): (String, bool) =
         state.db().query_row("SELECT kind, local FROM books WHERE id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let path = book_path(&state.books_dir, &id, &kind);
@@ -131,39 +131,27 @@ pub async fn book_file(app: AppHandle, state: State<'_, AppState>, id: String) -
     if crate::scope::download_policy(&state.db())? == crate::scope::DOWNLOAD_NEVER {
         return Err(anyhow::anyhow!("Book downloads are turned off on this device").into());
     }
-    // Paired devices first, then the sync server if signed in.
+    // Fetched from a paired device on this network, verified against its sha256 id.
     let node = state.p2p.lock().await.clone();
-    let mut p2p_err = None;
-    if let Some(node) = node {
-        match node.fetch_blob(&id).await {
-            Ok(_) => return Ok(Response::new(std::fs::read(&path)?)),
-            Err(e) => p2p_err = Some(e),
-        }
-    }
-    let bytes = match sync::download_blob(&app, &state, &id).await {
-        Ok(bytes) => bytes,
-        Err(e) => return Err(p2p_err.map(anyhow::Error::from).unwrap_or(e).into()),
+    let Some(node) = node else {
+        return Err(anyhow::anyhow!(
+            "This book's file is on another device. Sync with it on the same Wi-Fi to get it."
+        )
+        .into());
     };
-    // Same rule as P2P: the id is the file's sha256, so check it before keeping anything.
-    if hex::encode(Sha256::digest(&bytes)) != id {
-        return Err(anyhow::anyhow!("Downloaded file doesn't match the book; discarded").into());
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, &path)?;
-    state.db().execute("UPDATE books SET local=1, uploaded=1 WHERE id=?1", [&id])?;
-    Ok(Response::new(bytes))
+    node.fetch_blob(&id).await.map_err(anyhow::Error::from)?;
+    Ok(Response::new(std::fs::read(&path)?))
 }
 
 /// Free space: delete this device's copy of a book's file but keep the book (metadata,
 /// progress); opening it fetches the file again. Refused when it could lose the last
-/// copy: for "this device only" books, and when no other device or the server has it.
+/// copy: for "this device only" books, and when no paired device has it.
 #[tauri::command]
-pub async fn remove_download(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
-    Ok(remove_download_inner(&app, &state, &id).await?)
+pub async fn remove_download(state: State<'_, AppState>, id: String) -> Result<()> {
+    Ok(remove_download_inner(&state, &id).await?)
 }
 
-async fn remove_download_inner(app: &AppHandle, state: &AppState, id: &str) -> anyhow::Result<()> {
+async fn remove_download_inner(state: &AppState, id: &str) -> anyhow::Result<()> {
     anyhow::ensure!(lectern_proto::p2p::valid_blob_id(id), "invalid book id");
     let (kind, scope): (String, String) =
         state.db().query_row("SELECT kind, scope FROM books WHERE id=?1 AND deleted=0", [id], |r| {
@@ -175,8 +163,8 @@ async fn remove_download_inner(app: &AppHandle, state: &AppState, id: &str) -> a
     );
     let node = state.p2p.lock().await.clone();
     let elsewhere = match node {
-        Some(n) if n.available_elsewhere(id).await => true,
-        _ => sync::server_has_blob(app, state, id).await,
+        Some(n) => n.available_elsewhere(id).await,
+        None => false,
     };
     anyhow::ensure!(elsewhere, "No other device has this book right now, so removing it here would lose it.");
     let path = book_path(&state.books_dir, id, &kind);

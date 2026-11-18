@@ -63,8 +63,8 @@ fn check_kind(kind: &str) -> anyhow::Result<()> {
 
 /// Switch a category on or off for this device.
 ///
-/// Turning one back on re-pulls from scratch (every peer cursor, and the server cursor,
-/// go back to 0; LWW makes re-applying harmless) and re-logs every local record of that
+/// Turning one back on re-pulls from scratch (every peer cursor goes back to 0; LWW
+/// makes re-applying harmless) and re-logs every local record of that
 /// kind, so peers that skipped them while it was off get them now.
 pub fn set_kind_enabled(db: &Connection, kind: &str, enabled: bool) -> anyhow::Result<()> {
     check_kind(kind)?;
@@ -84,7 +84,6 @@ pub fn set_kind_enabled(db: &Connection, kind: &str, enabled: bool) -> anyhow::R
         db.execute("DELETE FROM changelog WHERE kind=?1", [kind])?;
         db.execute(&format!("INSERT INTO changelog(kind, id) SELECT ?1, id FROM ({select})"), [kind])?;
         db.execute("UPDATE peer_state SET cursor=0", [])?;
-        meta_set(db, "sync_cursor", "0")?;
     }
     Ok(())
 }
@@ -103,8 +102,8 @@ fn check_scope(scope: &str) -> anyhow::Result<()> {
 
 /// Set "Keep on this device only" (`local`) or `synced` on a feed or book.
 ///
-/// local → synced marks the item and its children dirty (server sync) and the changelog
-/// triggers give them fresh seqs (P2P), so other devices receive them.
+/// local → synced gives the item and its children fresh changelog seqs, so paired
+/// devices receive them at the next sync.
 pub fn set_item_scope(db: &Connection, kind: &str, id: &str, scope: &str) -> anyhow::Result<()> {
     check_scope(scope)?;
     let synced = scope == SYNCED;
@@ -194,11 +193,17 @@ pub fn set_scope(state: State<'_, AppState>, kind: String, id: String, scope: St
 mod tests {
     use super::*;
     use crate::db::testutil::temp_db;
-    use crate::sync::{apply_for_test as apply, collect_for_test as collect};
+    use crate::sync::{apply_for_test as apply, query_records, shareable};
     use serde_json::json;
 
+    /// What a peer could receive from this device: shareable records in enabled categories.
     fn ids(db: &Connection) -> Vec<String> {
-        let mut v: Vec<String> = collect(db).into_iter().map(|r| format!("{}:{}", r.kind, r.id)).collect();
+        let mut v = vec![];
+        for kind in enabled_kinds(db).unwrap() {
+            for r in query_records(db, &kind, shareable(&kind), []).unwrap() {
+                v.push(format!("{}:{}", r.kind, r.id));
+            }
+        }
         v.sort();
         v
     }
@@ -209,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn local_items_and_their_children_stay_out_of_server_sync() {
+    fn local_items_and_their_children_are_not_shared() {
         let (db, _dir) = temp_db();
         db.execute_batch(
             "INSERT INTO feeds(id, url, updated_at, device_id) VALUES('f1','u',1,'me');
@@ -230,7 +235,7 @@ mod tests {
         assert_eq!(
             ids(&db),
             ["article_state:a1", "book:b1", "book_progress:b1", "feed:f1"],
-            "re-shared items get pushed"
+            "re-shared items go out again"
         );
         assert!(set_item_scope(&db, KIND_ARTICLE_STATE, "a1", LOCAL).is_err());
         assert!(set_item_scope(&db, KIND_FEED, "nope", LOCAL).is_err());
@@ -273,13 +278,11 @@ mod tests {
         };
         assert!(!apply(&db, &dir.0, &remote));
 
-        meta_set(&db, "sync_cursor", "42").unwrap();
         db.execute("INSERT INTO peer_state(node_id, cursor) VALUES('peer', 7)", []).unwrap();
         let before = seq(&db, KIND_FEED, "f1").unwrap();
         set_kind_enabled(&db, KIND_FEED, true).unwrap();
-        assert_eq!(ids(&db), ["feed:f1"], "still dirty, so it pushes now");
+        assert_eq!(ids(&db), ["feed:f1"], "shared again");
         assert!(seq(&db, KIND_FEED, "f1").unwrap() > before, "re-logged for peers");
-        assert_eq!(meta_get(&db, "sync_cursor").unwrap().as_deref(), Some("0"));
         let cursor: i64 = db.query_row("SELECT cursor FROM peer_state", [], |r| r.get(0)).unwrap();
         assert_eq!(cursor, 0);
         assert!(apply(&db, &dir.0, &remote));

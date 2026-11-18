@@ -73,7 +73,6 @@ const FAKE_CORE = String.raw`(() => {
     list_feeds: () => [], feed_counts: () => ({ all_unread: 0, starred: 0 }), list_articles: () => [],
     refresh_feeds: () => ({ updated: 0, new_articles: 0, errors: [] }),
     list_books: () => s.books,
-    get_account: () => ({ server_url: "", signed_in: false, user: null, last_sync: 0, last_error: null }),
     p2p_status: status,
     p2p_create_invite: () => ({
       ticket: "lectern1:eyJhZGRyIjp7fSwidG9rZW4iOiJ0In0", expires_at: Date.now() + 600000,
@@ -187,7 +186,7 @@ await clickButton("Settings", "aside");
 check(await until(hasText("Devices")), "Settings shows a Devices section");
 check(await until(hasText("Not paired with anything yet")), "unpaired device says so");
 check(await until(hasText("What syncs from this device")), "Settings shows What syncs");
-check(await evaluate(hasText("Sync server") + " && !" + hasText("Account & sync")), "server section is labelled Sync server");
+check(!(await evaluate(["Sync server", "Sign in", "Server URL", "Signed-in devices", "Delete account"].map(hasText).join(" || "))), "no account or sync server anywhere in Settings");
 await shot("01-settings-unpaired");
 
 // Pair a device: QR + code + countdown, then the other device joins.

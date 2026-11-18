@@ -1,4 +1,4 @@
-//! Device secrets: the P2P identity key and the sync-server refresh token.
+//! Device secrets: the P2P identity key (and, until removed, an old sign-in token).
 //!
 //! They live outside the database so a copied or backed-up `lectern.db` doesn't carry
 //! them (a copied P2P key would let another machine act as this device).
@@ -26,7 +26,7 @@ pub const SERVICE: &str = "app.lectern.reader";
 pub enum Secret {
     /// iroh ed25519 key (hex). Losing it only means pairing again.
     P2pKey,
-    /// OAuth refresh token for the sync server.
+    /// Sign-in token from builds that had accounts. Only ever deleted (`forget_account`).
     RefreshToken,
     /// Throwaway entry for tests against the real OS store.
     #[cfg(test)]
@@ -133,6 +133,35 @@ impl SecretStore for OsSecrets {
             Err(e) if !platform::DB_FALLBACK => Err(e),
             _ => Ok(()),
         }
+    }
+}
+
+/// Lectern no longer has accounts or a sync server. Once per install, drop what a build
+/// that had them left behind: the sign-in token and the account details. Best effort:
+/// nothing here is needed any more, so failures are only logged.
+pub fn forget_account(db: &Connection) {
+    forget_account_in(db, &OsSecrets)
+}
+
+fn forget_account_in(db: &Connection, store: &dyn SecretStore) {
+    const DONE: &str = "accounts_removed";
+    if matches!(meta_get(db, DONE), Ok(Some(_))) {
+        return;
+    }
+    let had_token = matches!(db_get(db, Secret::RefreshToken), Ok(Some(_)))
+        || matches!(meta_get(db, "sync_url"), Ok(Some(ref u)) if !u.is_empty());
+    if had_token {
+        if let Err(e) = store.delete(db, Secret::RefreshToken) {
+            eprintln!("couldn't remove the old sign-in token: {e}");
+        }
+    }
+    let result = db.execute_batch(
+        "DELETE FROM meta WHERE key IN ('sync_url', 'sync_cursor', 'last_sync', 'sync_error',
+             'account_email', 'account_name', 'account_user_id', 'refresh_token');",
+    );
+    match result.and_then(|_| meta_set(db, DONE, "1")) {
+        Ok(()) => {}
+        Err(e) => eprintln!("couldn't clear old account data: {e}"),
     }
 }
 
@@ -405,6 +434,27 @@ impl SecretStore for MemorySecrets {
 #[cfg(all(test, desktop))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forget_account_clears_the_old_sign_in_once() {
+        let (db, _dir) = crate::db::testutil::temp_db();
+        let store = MemorySecrets::default();
+        store.set(&db, Secret::RefreshToken, "rt").unwrap();
+        store.set(&db, Secret::P2pKey, "key").unwrap();
+        for (k, v) in [("sync_url", "https://lectern.example"), ("sync_cursor", "9"), ("account_email", "a@b.c")] {
+            meta_set(&db, k, v).unwrap();
+        }
+        forget_account_in(&db, &store);
+        assert_eq!(store.get(&db, Secret::RefreshToken).unwrap(), None, "token gone");
+        assert_eq!(store.get(&db, Secret::P2pKey).unwrap().as_deref(), Some("key"), "device identity kept");
+        for k in ["sync_url", "sync_cursor", "account_email"] {
+            assert_eq!(meta_get(&db, k).unwrap(), None, "{k}");
+        }
+        // Only once: later runs leave the store alone.
+        store.set(&db, Secret::RefreshToken, "again").unwrap();
+        forget_account_in(&db, &store);
+        assert_eq!(store.get(&db, Secret::RefreshToken).unwrap().as_deref(), Some("again"));
+    }
 
     #[test]
     fn missing_store_is_unavailable_but_missing_entry_is_not() {

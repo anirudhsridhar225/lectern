@@ -104,25 +104,28 @@ inspect the WebView, open `chrome://inspect` in desktop Chrome (debug builds onl
 
 **Cleartext HTTP:** the manifest allows cleartext only in debug builds
 (`usesCleartextTraffic`). Feed fetching and sync run in Rust (reqwest +
-rustls), which this policy does not cover, so an `http://` sync server still
-works in release builds. The policy does apply to the WebView, so `http://`
+rustls), which this policy does not cover. The policy does apply to the WebView, so `http://`
 images inside articles will not load in release builds unless the reader
 proxies or rewrites them.
 
-## Server
+## Server (being removed)
+
+The app no longer has accounts or talks to a server: devices sync with each
+other directly (see `docs/plans/p2p-local-first.md`). `crates/server` stays
+until its own removal PR; until then the notes below still describe it.
 
 `crates/server` (`lectern-server`) is one binary: accounts and sign-in, the
-OAuth endpoints the app signs in through, record sync, and book-file storage.
-It needs Postgres and a data directory for book files.
+OAuth endpoints older app builds signed in through, record sync, and book-file
+storage. It needs Postgres and a data directory for book files.
 
 It is a separate Cargo workspace with its own `Cargo.lock`. Its sqlx dependency
 pins a `libsqlite3-sys` range that can't share a lockfile with the app's rusqlite.
 Build it with `--manifest-path crates/server/Cargo.toml`, or use
 `scripts/cargo-all.sh <cmd>` to run a cargo command in both workspaces.
 
-### How sign-in works
+### How sign-in worked (older app builds)
 
-The app is an OAuth 2.0 public client (authorization code + PKCE, RFC 8252).
+The app was an OAuth 2.0 public client (authorization code + PKCE, RFC 8252).
 **Settings → Account & sync → Sign in** opens `{server}/oauth/authorize` in the
 system browser. The server's own pages handle email + password, passkeys,
 Google and Apple, then redirect back to the app with a one-time code:

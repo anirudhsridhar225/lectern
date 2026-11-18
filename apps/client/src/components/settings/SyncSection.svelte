@@ -1,6 +1,6 @@
 <script lang="ts">
   // Settings → What syncs: per-device categories, the default for new items, and when
-  // book files come to this device. Applies to paired devices and the sync server.
+  // book files come to this device.
   import { onMount } from "svelte";
   import Switch from "../common/Switch.svelte";
   import { api, type DownloadPolicy, type SyncCategory, type SyncScope, type SyncSettings } from "../../lib/api";
