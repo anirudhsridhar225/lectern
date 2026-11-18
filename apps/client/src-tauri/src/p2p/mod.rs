@@ -7,8 +7,11 @@
 //!   cursor; the peer answers with records, filtered by selective sync on both sides.
 //!   After pulling, a device "pokes" the peer if it has newer changes, so the peer pulls back.
 //!
+//! - `lectern/pair-code/1`: pairing on the LAN by comparing a 6-digit code on both
+//!   screens instead of a ticket (see `code_pair`).
 //! - `lectern/blob/1`: book files by sha256, verified and resumable (see `blob`).
 mod blob;
+mod code_pair;
 pub mod commands;
 mod store;
 #[cfg(test)]
@@ -23,12 +26,15 @@ use std::{
 
 use base64::Engine as _;
 pub use blob::{BlobError, FetchStats};
+use code_pair::{CodePairHandler, CodePairing};
+pub use code_pair::{CodeSession, NearbyDevice, PairEvent};
 use iroh::{
     address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver},
     endpoint::{presets, Connection},
     protocol::{AcceptError, ProtocolHandler, Router},
     Endpoint, EndpointAddr, EndpointId, RelayMode,
 };
+use iroh_mdns_address_lookup::MdnsAddressLookup;
 use lectern_proto::p2p::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 pub use store::{PeerInfo, Store};
@@ -95,6 +101,7 @@ pub struct Node {
     router: Router,
     store: Arc<Store>,
     invites: Invites,
+    code: Arc<CodePairing>,
     /// Fired when a peer pokes us; the auto-sync loop pulls soon after.
     wake: Arc<Notify>,
     /// Held for the duration of a sync round (and by cursor resets).
@@ -110,6 +117,7 @@ impl Node {
         let mut builder = Endpoint::builder(presets::Minimal).secret_key(store.secret_key()?).alpns(vec![
             ALPN_SYNC.to_vec(),
             ALPN_PAIR.to_vec(),
+            ALPN_PAIR_CODE.to_vec(),
             ALPN_BLOB.to_vec(),
         ]);
         builder = match &net.internet {
@@ -126,25 +134,38 @@ impl Node {
                     .address_lookup(DnsAddressLookup::n0_dns())
             }
         };
-        if net.lan {
-            builder = builder.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
+        let mdns = if net.lan { Some(MdnsAddressLookup::builder().build(store.secret_key()?.public())?) } else { None };
+        if let Some(mdns) = &mdns {
+            builder = builder.address_lookup(mdns.clone());
         }
-        Self::with_builder(store, builder).await
+        Self::with_builder(store, builder, mdns).await
     }
 
-    async fn with_builder(store: Arc<Store>, builder: iroh::endpoint::Builder) -> anyhow::Result<Arc<Self>> {
+    /// `mdns`, if set, must already be one of `builder`'s address lookups; it also feeds
+    /// the "Nearby" list for code pairing.
+    async fn with_builder(
+        store: Arc<Store>,
+        builder: iroh::endpoint::Builder,
+        mdns: Option<MdnsAddressLookup>,
+    ) -> anyhow::Result<Arc<Self>> {
         let endpoint = builder.bind().await?;
         let invites: Invites = Default::default();
         let wake = Arc::new(Notify::new());
+        let code = CodePairing::new(endpoint.id(), store.clone(), wake.clone());
+        if let Some(mdns) = mdns {
+            code.watch(mdns);
+        }
         let router = Router::builder(endpoint)
             .accept(ALPN_SYNC, SyncHandler { store: store.clone(), wake: wake.clone() })
             .accept(ALPN_PAIR, PairHandler { store: store.clone(), invites: invites.clone(), wake: wake.clone() })
+            .accept(ALPN_PAIR_CODE, CodePairHandler(code.clone()))
             .accept(ALPN_BLOB, blob::BlobHandler { store: store.clone() })
             .spawn();
         Ok(Arc::new(Self {
             router,
             store,
             invites,
+            code,
             wake,
             sync_lock: Default::default(),
             downloads: Default::default(),
@@ -208,6 +229,39 @@ impl Node {
         self.store.set_peer_addr(&id, &serde_json::to_string(&addr)?)?;
         self.sync_peer(&id).await?;
         Ok(name)
+    }
+
+    /// Accept code pairing and advertise it on the LAN (while "Pair a device" is open).
+    pub fn set_pairing_open(&self, open: bool) -> anyhow::Result<()> {
+        self.code.set_open(self.endpoint(), open)
+    }
+
+    /// Devices on this network that have "Pair a device" open.
+    pub fn nearby(&self) -> Vec<NearbyDevice> {
+        self.code.nearby()
+    }
+
+    /// Code-pairing events for both roles (host prompts and results).
+    pub fn pair_events(&self) -> tokio::sync::broadcast::Receiver<PairEvent> {
+        self.code.subscribe()
+    }
+
+    /// Start code pairing with a nearby device. Returns the code to compare; the result
+    /// arrives as `PairEvent::Done`, after which this device syncs with the new peer.
+    pub async fn pair_nearby(self: &Arc<Self>, node_id: &str) -> anyhow::Result<CodeSession> {
+        let node = Arc::downgrade(self);
+        self.code
+            .join(self.endpoint(), node_id, move |id| async move {
+                if let Some(node) = node.upgrade() {
+                    let _ = node.sync_peer(&id).await;
+                }
+            })
+            .await
+    }
+
+    /// The local user's verdict on a code-pairing session. False if it's no longer waiting.
+    pub fn decide_pairing(&self, session: u64, accept: bool) -> bool {
+        self.code.decide(session, accept)
     }
 
     async fn connect_peer(&self, node_id: &str) -> anyhow::Result<Connection> {

@@ -92,6 +92,19 @@ To open the project in Xcode instead: `pnpm tauri ios dev --open`.
   regenerate with an opaque background:
   `pnpm tauri icon src-tauri/icons/source.png --ios-color '#fbf3e4'`.
 
+## Pairing on the local network
+
+Pairing ("Join a device" → pick a device → compare codes) and LAN sync find
+devices with mDNS (`_irohv1._udp`). `src-tauri/Info.ios.plist` adds the local
+network and camera usage strings and the Bonjour service, and the Tauri CLI
+merges it into the generated `Info.plist`.
+
+**Untested on iOS:** iroh's mDNS uses its own multicast UDP sockets. Since
+iOS 14, apps need Apple's `com.apple.developer.networking.multicast`
+entitlement for that, and Apple has to approve the request. Without it, Nearby stays empty on
+iPhone. The QR code and the pairing key still work, because they carry the
+address.
+
 ## Sign-in redirect
 
 Signing in returns to the app through the `lectern://auth/callback` deep link

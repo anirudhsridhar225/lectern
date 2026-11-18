@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the generated iOS Info.plist by the Tauri CLI. -->
+<plist version="1.0">
+<dict>
+    <!-- Scanning a pairing QR code (tauri-plugin-barcode-scanner). -->
+    <key>NSCameraUsageDescription</key>
+    <string>Lectern uses the camera to scan the QR code shown by your other device when you pair them.</string>
+    <!-- Finding and syncing with your devices on the same Wi-Fi (iroh mDNS: _irohv1._udp). -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Lectern looks for your other devices on this network so they can pair and sync directly.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_irohv1._udp</string>
+    </array>
+</dict>
+</plist>

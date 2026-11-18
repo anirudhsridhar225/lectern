@@ -21,6 +21,12 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init());
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
+    // QR codes for pairing (Settings → Devices → Enter a pairing code → Scan).
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    // Device secrets sealed by the Android Keystore (see secrets.rs).
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(secrets::keystore::init());
     builder
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
@@ -88,6 +94,10 @@ pub fn run() {
             p2p::commands::p2p_revoke,
             p2p::commands::p2p_set_device_name,
             p2p::commands::p2p_set_net,
+            p2p::commands::p2p_set_pairing_open,
+            p2p::commands::p2p_nearby,
+            p2p::commands::p2p_pair_nearby,
+            p2p::commands::p2p_pair_decide,
             auth::get_account,
             auth::set_server_url,
             auth::sign_in,

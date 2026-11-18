@@ -9,7 +9,8 @@
 //! |                 | until it is (see `status` and the frontend's keyring gate).        |
 //! | macOS / Windows | OS keychain; the database if the keychain refuses.                  |
 //! | iOS             | Keychain, `AfterFirstUnlockThisDeviceOnly` (not in backups/iCloud). |
-//! | Android         | App database for now. Keystore-wrapped encryption lands in phase 3. |
+//! | Android         | App database, sealed with a non-exportable Android Keystore key     |
+//! |                 | (`KeystorePlugin.kt`); only ciphertext is stored.                   |
 //!
 //! Values written to the database by older builds are moved into the store on first read.
 use rusqlite::Connection;
@@ -91,6 +92,7 @@ fn db_set(db: &Connection, s: Secret, value: &str) -> SecretResult<()> {
     Ok(meta_set(db, s.meta_key(), value)?)
 }
 
+#[cfg(not(target_os = "android"))]
 impl SecretStore for OsSecrets {
     fn get(&self, db: &Connection, s: Secret) -> SecretResult<Option<String>> {
         match platform::get(s) {
@@ -270,28 +272,111 @@ mod platform {
     }
 }
 
-/// Android: app-private database until the Keystore wrapper (phase 3).
+/// Android: the value lives in the app database under `<meta key>_sealed`, encrypted
+/// by the Keystore plugin. A sealed value that can never open here (the key is gone, e.g.
+/// a database restored onto another phone) counts as missing: a new identity, or signed
+/// out. Any other failure is an error, so P2P doesn't start rather than replacing the
+/// device's identity.
+#[cfg(target_os = "android")]
+impl SecretStore for OsSecrets {
+    fn get(&self, db: &Connection, s: Secret) -> SecretResult<Option<String>> {
+        let sealed_key = format!("{}_sealed", s.meta_key());
+        if let Some(sealed) = meta_get(db, &sealed_key)?.filter(|v| !v.is_empty()) {
+            return match keystore::open(&sealed) {
+                Ok(v) => Ok(Some(v)),
+                Err(keystore::OpenError::KeyGone) => {
+                    eprintln!("keystore: {} was sealed by a key this device no longer has", s.meta_key());
+                    Ok(None)
+                }
+                Err(keystore::OpenError::Other(e)) => Err(e.into()),
+            };
+        }
+        // Plaintext left by an older build: seal it now.
+        let Some(old) = db_get(db, s)? else { return Ok(None) };
+        self.set(db, s, &old)?;
+        Ok(Some(old))
+    }
+
+    fn set(&self, db: &Connection, s: Secret, value: &str) -> SecretResult<()> {
+        let sealed = keystore::seal(value)?;
+        meta_set(db, &format!("{}_sealed", s.meta_key()), &sealed)?;
+        db_set(db, s, "")
+    }
+
+    fn delete(&self, db: &Connection, s: Secret) -> SecretResult<()> {
+        meta_set(db, &format!("{}_sealed", s.meta_key()), "")?;
+        db_set(db, s, "")
+    }
+}
+
 #[cfg(target_os = "android")]
 mod platform {
     use super::*;
 
-    pub const HAS_STORE: bool = false;
-    pub const DB_FALLBACK: bool = true;
-
-    pub fn get(_: Secret) -> SecretResult<Option<String>> {
-        Ok(None)
-    }
-
-    pub fn set(_: Secret, _: &str) -> SecretResult<()> {
-        Ok(())
-    }
-
-    pub fn delete(_: Secret) -> SecretResult<()> {
-        Ok(())
-    }
-
     pub fn probe() -> SecretResult<()> {
         Ok(())
+    }
+}
+
+/// Bridge to `KeystorePlugin.kt` (gen/android/app/src/main/java/app/lectern/reader).
+#[cfg(target_os = "android")]
+pub mod keystore {
+    use std::sync::OnceLock;
+
+    use serde::Deserialize;
+    use tauri::{
+        plugin::{Builder, PluginHandle, TauriPlugin},
+        Wry,
+    };
+
+    static HANDLE: OnceLock<PluginHandle<Wry>> = OnceLock::new();
+
+    pub fn init() -> TauriPlugin<Wry> {
+        Builder::new("keystore")
+            .setup(|_app, api| {
+                let handle = api.register_android_plugin("app.lectern.reader", "KeystorePlugin")?;
+                let _ = HANDLE.set(handle);
+                Ok(())
+            })
+            .build()
+    }
+
+    fn handle() -> anyhow::Result<&'static PluginHandle<Wry>> {
+        HANDLE.get().ok_or_else(|| anyhow::anyhow!("keystore plugin not initialised"))
+    }
+
+    #[derive(Deserialize)]
+    struct Sealed {
+        sealed: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Opened {
+        plaintext: String,
+    }
+
+    pub fn seal(plaintext: &str) -> anyhow::Result<String> {
+        let r: Sealed = handle()?.run_mobile_plugin("seal", serde_json::json!({ "plaintext": plaintext }))?;
+        Ok(r.sealed)
+    }
+
+    pub enum OpenError {
+        /// No key on this device can open it (`KEY_GONE` from the plugin).
+        KeyGone,
+        Other(anyhow::Error),
+    }
+
+    pub fn open(sealed: &str) -> Result<String, OpenError> {
+        use tauri::plugin::mobile::PluginInvokeError;
+        let r: Result<Opened, _> =
+            handle().map_err(OpenError::Other)?.run_mobile_plugin("open", serde_json::json!({ "sealed": sealed }));
+        match r {
+            Ok(r) => Ok(r.plaintext),
+            Err(PluginInvokeError::InvokeRejected(e)) if e.code.as_deref() == Some("KEY_GONE") => {
+                Err(OpenError::KeyGone)
+            }
+            Err(e) => Err(OpenError::Other(e.into())),
+        }
     }
 }
 

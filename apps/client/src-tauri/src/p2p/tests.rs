@@ -31,11 +31,19 @@ async fn spawn(store: Arc<Store>, mode: &Mode) -> Arc<Node> {
             // The test relay uses a self-signed certificate.
             .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
             .clear_ip_transports(),
-        Mode::Mdns => builder
-            .relay_mode(RelayMode::Disabled)
-            .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder()),
+        Mode::Mdns => builder.relay_mode(RelayMode::Disabled),
     };
-    let node = Node::with_builder(store, builder).await.unwrap();
+    let mdns = match mode {
+        Mode::Mdns => Some(
+            iroh_mdns_address_lookup::MdnsAddressLookup::builder().build(store.secret_key().unwrap().public()).unwrap(),
+        ),
+        _ => None,
+    };
+    let builder = match &mdns {
+        Some(m) => builder.address_lookup(m.clone()),
+        None => builder,
+    };
+    let node = Node::with_builder(store, builder, mdns).await.unwrap();
     if let Mode::Relay(_) = mode {
         // Tickets must carry the home relay, so wait until it's connected.
         tokio::time::timeout(std::time::Duration::from_secs(20), node.endpoint().online())
@@ -274,6 +282,133 @@ async fn mdns_finds_a_peer_whose_address_changed() {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     assert_eq!(a.feed_title("f1").as_deref(), Some("From B"));
+    for d in [&a, &b] {
+        d.node.shutdown().await;
+    }
+}
+
+// ---- Code pairing (lectern/pair-code/1) ---------------------------------------
+
+use super::PairEvent;
+
+/// Wait until `host` shows up in `d`'s "Nearby" list (mDNS), or until it's gone.
+async fn wait_nearby(d: &Device, host: &Device, present: bool) {
+    let id = host.node.id();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let found = d.node.nearby().iter().any(|n| n.node_id == id);
+        if found == present {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "nearby never became {present} for {id}");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+async fn next_event(rx: &mut tokio::sync::broadcast::Receiver<PairEvent>) -> PairEvent {
+    tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv()).await.expect("no pairing event").unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mdns_code_pairing_shows_the_same_code_and_syncs_once_both_confirm() {
+    let a = Device::new("Desk", &Mode::Mdns).await;
+    let b = Device::new("Phone", &Mode::Mdns).await;
+    // Watches from the side and never dials A.
+    let c = Device::new("Tablet", &Mode::Mdns).await;
+    add_feed(&a, "f1", "From A", 10);
+    let mut a_events = a.node.pair_events();
+    let mut b_events = b.node.pair_events();
+
+    // Not advertised until "Pair a device" is open.
+    a.node.set_pairing_open(true).unwrap();
+    wait_nearby(&b, &a, true).await;
+    let shown = b.node.nearby().into_iter().find(|n| n.node_id == a.node.id()).unwrap();
+    assert_eq!(shown.name, "Desk");
+
+    let joiner = b.node.pair_nearby(&a.node.id()).await.unwrap();
+    assert_eq!(joiner.name, "Desk");
+    let PairEvent::Code { session, name, code, host } = next_event(&mut a_events).await else { panic!() };
+    assert!(host);
+    assert_eq!(name, "Phone");
+    assert_eq!(code, joiner.code, "both screens must show the same code");
+
+    // Nothing is trusted until both users confirm.
+    assert!(!a.node.store().is_peer(&b.node.id()).unwrap());
+    assert!(b.node.decide_pairing(joiner.session, true));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!a.node.store().is_peer(&b.node.id()).unwrap());
+    assert!(!b.node.store().is_peer(&a.node.id()).unwrap());
+    assert!(a.node.decide_pairing(session, true));
+
+    let a_done = next_event(&mut a_events).await;
+    assert_eq!(a_done, PairEvent::Done { session, name: "Phone".into(), error: None });
+    let b_done = next_event(&mut b_events).await;
+    assert_eq!(b_done, PairEvent::Done { session: joiner.session, name: "Desk".into(), error: None });
+    assert!(a.node.store().is_peer(&b.node.id()).unwrap());
+    assert!(b.node.store().is_peer(&a.node.id()).unwrap());
+
+    // The joiner syncs right after pairing.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while b.feed_title("f1").is_none() {
+        assert!(std::time::Instant::now() < deadline, "B never pulled A's feed");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
+    // Paired devices drop out of "Nearby", and closing "Pair a device" withdraws it.
+    assert!(!b.node.nearby().iter().any(|n| n.node_id == a.node.id()));
+    wait_nearby(&c, &a, true).await;
+    a.node.set_pairing_open(false).unwrap();
+    wait_nearby(&c, &a, false).await;
+    for d in [&a, &b, &c] {
+        d.node.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mdns_code_pairing_cancelled_on_either_side_or_closed_adds_no_peer() {
+    let a = Device::new("Desk", &Mode::Mdns).await;
+    let b = Device::new("Phone", &Mode::Mdns).await;
+    let mut a_events = a.node.pair_events();
+    let mut b_events = b.node.pair_events();
+
+    // A device that isn't pairing refuses.
+    a.node.set_pairing_open(true).unwrap();
+    wait_nearby(&b, &a, true).await;
+    a.node.set_pairing_open(false).unwrap();
+    let err = b.node.pair_nearby(&a.node.id()).await.unwrap_err();
+    assert!(format!("{err:#}").contains("isn't pairing"), "{err:#}");
+    assert!(!b.node.nearby().iter().any(|n| n.node_id == a.node.id()), "a refusal drops the entry");
+
+    // The host says the codes don't match: the joiner hears at once, without confirming.
+    a.node.set_pairing_open(true).unwrap();
+    let joiner = b.node.pair_nearby(&a.node.id()).await.unwrap();
+    let PairEvent::Code { session, .. } = next_event(&mut a_events).await else { panic!() };
+    assert!(a.node.decide_pairing(session, false));
+    let PairEvent::Done { error, .. } = next_event(&mut b_events).await else { panic!() };
+    assert!(error.as_deref().unwrap_or_default().contains("other device"), "{error:?}");
+    let PairEvent::Done { error, .. } = next_event(&mut a_events).await else { panic!() };
+    assert!(error.is_some());
+    assert!(!b.node.decide_pairing(joiner.session, true), "session should be over");
+
+    // The joiner cancels after the host confirmed.
+    let joiner = b.node.pair_nearby(&a.node.id()).await.unwrap();
+    let PairEvent::Code { session, .. } = next_event(&mut a_events).await else { panic!() };
+    assert!(a.node.decide_pairing(session, true));
+    assert!(b.node.decide_pairing(joiner.session, false));
+    let PairEvent::Done { error, .. } = next_event(&mut a_events).await else { panic!() };
+    assert!(error.as_deref().unwrap_or_default().contains("other device"), "{error:?}");
+    let PairEvent::Done { error, .. } = next_event(&mut b_events).await else { panic!() };
+    assert!(error.is_some());
+
+    // The host closes "Pair a device" while the code is on screen.
+    b.node.pair_nearby(&a.node.id()).await.unwrap();
+    let PairEvent::Code { .. } = next_event(&mut a_events).await else { panic!() };
+    a.node.set_pairing_open(false).unwrap();
+    let PairEvent::Done { error, .. } = next_event(&mut b_events).await else { panic!() };
+    assert!(error.is_some());
+
+    assert!(!a.node.store().is_peer(&b.node.id()).unwrap());
+    assert!(!b.node.store().is_peer(&a.node.id()).unwrap());
     for d in [&a, &b] {
         d.node.shutdown().await;
     }

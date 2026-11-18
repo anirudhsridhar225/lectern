@@ -97,6 +97,34 @@ pub mod p2p {
         Rejected { reason: String },
     }
 
+    /// Pairing on the local network by comparing a 6-digit code shown on both screens
+    /// (no ticket). Open only while the host device has "Pair a device" open.
+    pub const ALPN_PAIR_CODE: &[u8] = b"lectern/pair-code/1";
+    /// mDNS user data a device publishes while it accepts code pairing, followed by its name.
+    pub const PAIRING_USER_DATA_PREFIX: &str = "lectern-pair:";
+
+    /// `lectern/pair-code/1` messages, length-prefixed JSON on one bi-stream opened by the
+    /// joiner. Order: `Join` → `Hello` (or `Refused`) → `Nonce` → `Reveal`, then each side
+    /// sends one `Decision` once its user has compared the codes.
+    ///
+    /// The host commits to its nonce before it sees the joiner's, so a device in the
+    /// middle can't steer both codes to match: it gets a one-in-a-million guess.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub enum CodePairMsg {
+        /// Joiner → host: its name and `EndpointAddr` (as JSON).
+        Join { name: String, addr: serde_json::Value },
+        /// Host → joiner: its name and sha256 of its nonce (hex).
+        Hello { name: String, commit: String },
+        /// Host → joiner: not accepting pairing right now.
+        Refused { reason: String },
+        /// Joiner → host: its nonce (hex).
+        Nonce { nonce: String },
+        /// Host → joiner: the nonce it committed to (hex).
+        Reveal { nonce: String },
+        /// Either way: whether this side's user confirmed that the codes match.
+        Decision { accept: bool },
+    }
+
     #[derive(Debug, Serialize, Deserialize)]
     pub enum SyncRequest {
         /// Send me records you changed after `since` (your changelog seq), limited to `kinds`.

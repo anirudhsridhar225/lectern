@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use super::{NetConfig, Node, PeerInfo, Store, SyncReport};
+use super::{CodeSession, NearbyDevice, NetConfig, Node, PeerInfo, Store, SyncReport};
 use crate::{error::Result, state::AppState};
 
 const AUTO_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -32,6 +32,25 @@ pub async fn ensure_node(app: &AppHandle) -> anyhow::Result<Arc<Node>> {
     let handle = app.clone();
     node.spawn_auto_sync(AUTO_SYNC_EVERY, move |report| {
         let _ = handle.emit("p2p-synced", report.clone());
+    });
+    // Code pairing: prompts ("does this code match?") and results, for both roles.
+    let mut events = node.pair_events();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    let done = matches!(event, super::PairEvent::Done { error: None, .. });
+                    let _ = handle.emit("p2p-pair", event);
+                    if done {
+                        let _ = handle.emit("p2p-synced", SyncReport::default());
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
     });
     *slot = Some(node.clone());
     Ok(node)
@@ -141,4 +160,36 @@ pub async fn p2p_set_net(app: AppHandle, net: NetConfig) -> Result<()> {
         ensure_node(&app).await?;
     }
     Ok(())
+}
+
+/// Accept code pairing and show this device under "Nearby" on other devices on the
+/// network. On while "Pair a device" is open.
+#[tauri::command]
+pub async fn p2p_set_pairing_open(app: AppHandle, open: bool) -> Result<()> {
+    let state = app.state::<AppState>();
+    let node = if open { Some(ensure_node(&app).await?) } else { state.p2p.lock().await.clone() };
+    if let Some(node) = node {
+        node.set_pairing_open(open)?;
+    }
+    Ok(())
+}
+
+/// Devices on this network that have "Pair a device" open. Starts P2P if needed.
+#[tauri::command]
+pub async fn p2p_nearby(app: AppHandle) -> Result<Vec<NearbyDevice>> {
+    Ok(ensure_node(&app).await?.nearby())
+}
+
+/// Start pairing with a nearby device; returns the code to compare. The outcome arrives
+/// as a `p2p-pair` event (`type: "done"`).
+#[tauri::command]
+pub async fn p2p_pair_nearby(app: AppHandle, node_id: String) -> Result<CodeSession> {
+    Ok(ensure_node(&app).await?.pair_nearby(&node_id).await?)
+}
+
+/// The user's answer to "do the codes match?" for `session`.
+#[tauri::command]
+pub async fn p2p_pair_decide(state: State<'_, AppState>, session: u64, accept: bool) -> Result<bool> {
+    let node = state.p2p.lock().await.clone();
+    Ok(node.is_some_and(|n| n.decide_pairing(session, accept)))
 }

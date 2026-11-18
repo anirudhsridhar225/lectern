@@ -5,10 +5,16 @@
   import Icon from "../common/Icon.svelte";
   import Dialog from "../common/Dialog.svelte";
   import Switch from "../common/Switch.svelte";
-  import { api, type DevicesStatus, type Invite, type NetConfig, type PeerInfo } from "../../lib/api";
+  import {
+    api, onPairEvent, type DevicesStatus, type Invite, type NearbyDevice, type NetConfig, type PeerInfo,
+  } from "../../lib/api";
   import { onSyncDone, syncNow } from "../../lib/sync";
   import { toast, confirmDialog } from "../../lib/ui.svelte";
   import { errMsg, timeAgo, fullDate } from "../../lib/util";
+  import { scan, Format, checkPermissions, requestPermissions } from "@tauri-apps/plugin-barcode-scanner";
+
+  // The camera scanner exists on phones only (tauri-plugin-barcode-scanner).
+  const canScan = /Android|iPhone|iPad/i.test(navigator.userAgent);
 
   let status = $state.raw<DevicesStatus | null>(null);
   let now = $state(Date.now());
@@ -25,7 +31,23 @@
     load();
     const off = onSyncDone(load);
     const t = setInterval(() => (now = Date.now()), 1000);
-    return () => { off(); clearInterval(t); };
+    const unlisten = onPairEvent((e) => {
+      if (e.type === "code") {
+        // Someone on the network picked this device while "Pair a device" is open.
+        if (e.host && inviteOpen) {
+          pairError = "";
+          compare = { session: e.session, name: e.name, code: e.code, host: true, waiting: false };
+        }
+      } else if (compare?.session === e.session) {
+        if (e.error) {
+          compare = null;
+          pairError = e.error;
+        } else {
+          paired(e.name);
+        }
+      }
+    });
+    return () => { off(); clearInterval(t); unlisten.then((u) => u()); };
   });
 
   const peers = $derived(status?.peers ?? []);
@@ -50,7 +72,29 @@
     }
   }
 
-  // ---- show a pairing code ----
+  // ---- compare codes (both dialogs) ----
+  // Both screens show the same 6 digits; each user confirms they match.
+  type Compare = { session: number; name: string; code: string; host: boolean; waiting: boolean };
+  let compare = $state.raw<Compare | null>(null);
+  let pairError = $state("");
+
+  async function decide(accept: boolean) {
+    const c = compare;
+    if (!c) return;
+    compare = accept ? { ...c, waiting: true } : null;
+    await api.p2pPairDecide(c.session, accept).catch(() => {});
+  }
+
+  function paired(name: string) {
+    compare = null;
+    inviteOpen = false;
+    joinOpen = false;
+    ticket = "";
+    toast(`Paired with ${name || "your device"}`, "success");
+    load();
+  }
+
+  // ---- show a pairing key ----
   let invite = $state.raw<Invite | null>(null);
   let inviteOpen = $state(false);
   let inviteBusy = $state(false);
@@ -73,19 +117,29 @@
   async function openInvite() {
     peersAtInvite = peers.length;
     invite = null;
+    compare = null;
+    pairError = "";
     inviteOpen = true;
     await newInvite();
     await load(); // P2P may have just started: show this device's id
   }
 
-  // While the code is showing, watch for the other device to join.
+  // Visible to "Join a device" on other devices only while this dialog is open.
+  $effect(() => {
+    if (!inviteOpen) return;
+    api.p2pSetPairingOpen(true).catch((e) => (pairError = errMsg(e)));
+    return () => { api.p2pSetPairingOpen(false).catch(() => {}); };
+  });
+
+  // While the key is showing, watch for the other device to join with it.
   $effect(() => {
     if (!inviteOpen) return;
     const t = setInterval(async () => {
       const s = await api.p2pStatus().catch(() => null);
       if (!s) return;
       status = s;
-      if (s.peers.length > peersAtInvite) {
+      // Code pairing reports its own result.
+      if (!compare && s.peers.length > peersAtInvite) {
         const joined = s.peers.reduce((a, b) => (a.added_at > b.added_at ? a : b));
         inviteOpen = false;
         toast(`Paired with ${joined.name || "your device"}`, "success");
@@ -98,7 +152,7 @@
     if (!invite) return;
     try {
       await navigator.clipboard.writeText(invite.ticket);
-      toast("Pairing code copied", "success");
+      toast("Pairing key copied", "success");
     } catch {
       toast("Couldn't access the clipboard", "error");
     }
@@ -109,22 +163,90 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   }
 
-  // ---- enter a pairing code ----
+  // ---- join a device ----
   let joinOpen = $state(false);
   let ticket = $state("");
   let joining = $state(false);
   let joinError = $state("");
+  let nearby = $state.raw<NearbyDevice[]>([]);
+  let nearbyLoaded = $state(false);
+  let reaching = $state<string | null>(null);
+  let useKey = $state(false);
 
-  async function join(e: Event) {
-    e.preventDefault();
+  function openJoin() {
+    joinError = "";
+    pairError = "";
+    compare = null;
+    nearby = [];
+    nearbyLoaded = false;
+    useKey = false;
+    joinOpen = true;
+  }
+
+  function closeJoin() {
+    // Backing out while the code is up says no to the other device too.
+    if (compare && !compare.waiting) decide(false);
+    compare = null;
+    joinOpen = false;
+  }
+
+  // Look for devices with "Pair a device" open while the list is showing.
+  $effect(() => {
+    if (!joinOpen || compare) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const list = await api.p2pNearby();
+        if (alive) nearby = list;
+      } catch (e) {
+        if (alive) pairError = errMsg(e);
+      } finally {
+        if (alive) nearbyLoaded = true;
+      }
+    };
+    poll();
+    const t = setInterval(poll, 1500);
+    return () => { alive = false; clearInterval(t); };
+  });
+
+  async function pickNearby(d: NearbyDevice) {
+    reaching = d.node_id;
+    pairError = "";
+    try {
+      const s = await api.p2pPairNearby(d.node_id);
+      compare = { ...s, host: false, waiting: false };
+    } catch (e) {
+      pairError = errMsg(e);
+    } finally {
+      reaching = null;
+    }
+  }
+
+  async function scanCode() {
+    joinError = "";
+    try {
+      let perm = await checkPermissions();
+      if (perm !== "granted") perm = await requestPermissions();
+      if (perm !== "granted") {
+        joinError = "Lectern needs the camera to scan the QR code. You can paste the pairing key instead.";
+        return;
+      }
+      const result = await scan({ formats: [Format.QRCode], windowed: false });
+      ticket = result.content.trim();
+      if (ticket) await join();
+    } catch (err) {
+      // Backing out of the scanner isn't an error worth showing.
+      const msg = errMsg(err);
+      if (!/cancel/i.test(msg)) joinError = msg;
+    }
+  }
+
+  async function join(e?: Event) {
+    e?.preventDefault();
     joining = true;
     joinError = "";
     try {
-      const name = await api.p2pPair(ticket.trim());
-      joinOpen = false;
-      ticket = "";
-      toast(`Paired with ${name || "your device"}`, "success");
-      await load();
+      paired(await api.p2pPair(ticket.trim()));
     } catch (err) {
       joinError = errMsg(err);
     } finally {
@@ -262,7 +384,7 @@
 
     <div class="buttons">
       <button class="btn btn-primary" type="button" onclick={openInvite}><Icon name="plus" size={16} /> Pair a device</button>
-      <button class="btn" type="button" onclick={() => { joinError = ""; joinOpen = true; }}>Enter a pairing code</button>
+      <button class="btn" type="button" onclick={openJoin}>Join a device</button>
       {#if peers.length}
         <button class="btn" type="button" onclick={syncAll} disabled={syncing}>
           <Icon name="refresh" size={16} class={syncing ? "spin" : ""} /> {syncing ? "Syncing…" : "Sync now"}
@@ -315,51 +437,112 @@
   </div>
 </section>
 
-<Dialog open={inviteOpen} title="Pair a device" onclose={() => (inviteOpen = false)}>
-  <div class="invite">
-    <p class="hint">On the other device, open <strong>Settings → Devices → Enter a pairing code</strong> and paste this code.</p>
-    <div class="qr" class:faded={expired || !invite}>
-      {#if invite}
-        <!-- SVG generated by the Rust core (qrcode crate) from the ticket; contains no user input. -->
-        {@html invite.qr_svg}
-      {:else}
-        <Icon name="refresh" size={22} class="spin" />
-      {/if}
-    </div>
-    {#if invite}
-      <div class="ticket">
-        <code title={invite.ticket}>{invite.ticket}</code>
-        <button class="btn small" type="button" onclick={copyTicket} disabled={expired}><Icon name="copy" size={15} /> Copy</button>
+{#snippet compareView(c: Compare)}
+  <div class="compare">
+    <p class="hint">
+      {#if c.host}<strong>{c.name || "A device"}</strong> wants to pair with this one.{:else}Pairing with <strong>{c.name || "your device"}</strong>.{/if}
+      Check that both screens show the same code.
+    </p>
+    <div class="code" role="status" aria-label="Pairing code">{c.code}</div>
+    {#if c.waiting}
+      <p class="expiry" role="status"><Icon name="refresh" size={14} class="spin" /> Waiting for {c.name || "the other device"} to confirm…</p>
+    {:else}
+      <div class="buttons">
+        <button class="btn" type="button" onclick={() => decide(false)}>Doesn't match</button>
+        <button class="btn btn-primary" type="button" onclick={() => decide(true)} data-autofocus>Codes match</button>
       </div>
-      <p class="expiry" role="status">
-        {#if expired}
-          This code expired.
-          <button class="link" type="button" onclick={newInvite} disabled={inviteBusy}>Make a new one</button>
-        {:else}
-          Works once · expires in {mmss(remaining)} · waiting for the other device…
-        {/if}
-      </p>
     {/if}
   </div>
+{/snippet}
+
+<Dialog open={inviteOpen} title="Pair a device" onclose={() => (inviteOpen = false)}>
+  {#if compare}
+    {@render compareView(compare)}
+  {:else}
+    <div class="invite">
+      <p class="hint">
+        On the other device, open <strong>Settings → Devices → Join a device</strong> and pick
+        <strong>{status?.name ?? "this device"}</strong>. Not on the same Wi-Fi? Scan this QR code or paste the key.
+      </p>
+      {#if pairError}<div class="err" role="alert"><Icon name="alert" size={15} /> {pairError}</div>{/if}
+      <div class="qr" class:faded={expired || !invite}>
+        {#if invite}
+          <!-- SVG generated by the Rust core (qrcode crate) from the ticket; contains no user input. -->
+          {@html invite.qr_svg}
+        {:else}
+          <Icon name="refresh" size={22} class="spin" />
+        {/if}
+      </div>
+      {#if invite}
+        <div class="ticket">
+          <code title={invite.ticket}>{invite.ticket}</code>
+          <button class="btn small" type="button" onclick={copyTicket} disabled={expired}><Icon name="copy" size={15} /> Copy</button>
+        </div>
+        <p class="expiry" role="status">
+          {#if expired}
+            This key expired.
+            <button class="link" type="button" onclick={newInvite} disabled={inviteBusy}>Make a new one</button>
+          {:else}
+            Key works once · expires in {mmss(remaining)} · waiting for the other device…
+          {/if}
+        </p>
+      {/if}
+    </div>
+  {/if}
 </Dialog>
 
-<Dialog open={joinOpen} title="Enter a pairing code" onclose={() => (joinOpen = false)}>
-  <form class="join" onsubmit={join} id="join-form">
-    <label class="field">
-      <span>Pairing code from your other device</span>
-      <textarea class="input" rows="4" spellcheck="false" autocapitalize="off" placeholder="lectern1:…"
-        bind:value={ticket} disabled={joining} data-autofocus></textarea>
-      <small>On that device: Settings → Devices → Pair a device.</small>
-    </label>
-    {#if joinError}
-      <div class="err" role="alert"><Icon name="alert" size={15} /> {joinError}</div>
+<Dialog open={joinOpen} title="Join a device" onclose={closeJoin}>
+  {#if compare}
+    {@render compareView(compare)}
+  {:else}
+    <div class="nearby">
+      <p class="hint">On the other device, open <strong>Settings → Devices → Pair a device</strong>. It shows up here when it's on the same network.</p>
+      {#if pairError}<div class="err" role="alert"><Icon name="alert" size={15} /> {pairError}</div>{/if}
+      {#if nearby.length}
+        <ul class="nearby-list" aria-label="Nearby devices">
+          {#each nearby as d (d.node_id)}
+            <li>
+              <button class="btn device" type="button" onclick={() => pickNearby(d)} disabled={!!reaching}>
+                <Icon name="device" size={18} />
+                <span>{d.name || "Unnamed device"}</span>
+                {#if reaching === d.node_id}<Icon name="refresh" size={15} class="spin" />{/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="looking" role="status"><Icon name="refresh" size={14} class="spin" /> {nearbyLoaded ? "Looking for devices on this network…" : "Starting…"}</p>
+      {/if}
+    </div>
+
+    {#if !useKey}
+      <button class="link other" type="button" onclick={() => (useKey = true)}>Use a QR code or pairing key instead</button>
+    {:else}
+      <form class="join" onsubmit={join} id="join-form">
+        <label class="field">
+          <span>Pairing key from the other device</span>
+          <textarea class="input" rows="3" spellcheck="false" autocapitalize="off" placeholder="lectern1:…"
+            bind:value={ticket} disabled={joining} data-autofocus></textarea>
+          <small>Shown under the QR code in Pair a device.</small>
+        </label>
+        {#if canScan}
+          <button class="btn scan" type="button" onclick={scanCode} disabled={joining}>Scan the QR code</button>
+        {/if}
+        {#if joinError}
+          <div class="err" role="alert"><Icon name="alert" size={15} /> {joinError}</div>
+        {/if}
+      </form>
     {/if}
-  </form>
+  {/if}
   {#snippet actions()}
-    <button class="btn" type="button" onclick={() => (joinOpen = false)}>Cancel</button>
-    <button class="btn btn-primary" type="submit" form="join-form" disabled={joining || !ticket.trim()}>
-      {joining ? "Pairing…" : "Pair"}
-    </button>
+    {#if !compare}
+      <button class="btn" type="button" onclick={closeJoin}>Cancel</button>
+      {#if useKey}
+        <button class="btn btn-primary" type="submit" form="join-form" disabled={joining || !ticket.trim()}>
+          {joining ? "Pairing…" : "Pair"}
+        </button>
+      {/if}
+    {/if}
   {/snippet}
 </Dialog>
 
@@ -402,6 +585,28 @@
   }
   .expiry { margin: 0; font-size: 13px; color: var(--fg-muted); text-align: center; }
   .join textarea { resize: vertical; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; word-break: break-all; }
+  .join .scan { width: 100%; margin-top: 10px; }
   .join .err { display: flex; gap: 6px; align-items: flex-start; margin-top: 10px; }
   .link { font: inherit; color: var(--accent); text-decoration: underline; }
+  .err { display: flex; gap: 6px; align-items: flex-start; color: var(--accent); }
+  .invite .err { width: 100%; }
+
+  .compare { display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center; }
+  .compare .hint { margin: 0; }
+  .code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 40px; font-weight: 650;
+    letter-spacing: .08em; font-variant-numeric: tabular-nums; padding: 8px 18px;
+    border-radius: var(--radius-m); background: var(--bg-sunken); border: 1px solid var(--border);
+  }
+  .compare .buttons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .compare .expiry { display: inline-flex; gap: 6px; align-items: center; }
+
+  .nearby { display: flex; flex-direction: column; gap: 12px; }
+  .nearby .hint { margin: 0; }
+  .nearby-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .device { width: 100%; justify-content: flex-start; gap: 10px; }
+  .device span { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .looking { display: inline-flex; gap: 6px; align-items: center; margin: 4px 0; font-size: 13px; color: var(--fg-muted); }
+  .other { display: block; margin-top: 14px; font-size: 13px; }
+  .join { margin-top: 14px; }
 </style>
