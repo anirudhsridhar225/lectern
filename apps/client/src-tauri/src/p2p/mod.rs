@@ -61,24 +61,23 @@ pub struct SyncReport {
     pub downloaded: usize,
 }
 
-/// Background work outside a user-started round.
-enum Work {
-    /// Pull once from a peer: one that just paired with us, or poked us after its round.
-    Pull(String),
-    /// Poke every peer so it pulls from us now (see `Node::announce`).
-    Announce,
-}
-
+/// Background work outside a user-started round, for handlers that don't hold the node.
 #[derive(Clone)]
-struct PullQueue(mpsc::UnboundedSender<Work>);
+struct PullQueue {
+    /// Pull once from a peer: one that just paired with us, or poked us after its round.
+    pulls: mpsc::UnboundedSender<String>,
+    /// Poke every peer (`Node::announce`). Its own queue, so it never waits behind a pull
+    /// or the book downloads that follow one.
+    announces: mpsc::UnboundedSender<()>,
+}
 
 impl PullQueue {
     fn push(&self, node_id: String) {
-        let _ = self.0.send(Work::Pull(node_id));
+        let _ = self.pulls.send(node_id);
     }
 
     fn announce(&self) {
-        let _ = self.0.send(Work::Announce);
+        let _ = self.announces.send(());
     }
 }
 
@@ -123,7 +122,8 @@ impl Node {
         let endpoint = builder.bind().await?;
         let invites: Invites = Default::default();
         let (pull_tx, pull_rx) = mpsc::unbounded_channel();
-        let pulls = PullQueue(pull_tx);
+        let (announce_tx, announce_rx) = mpsc::unbounded_channel();
+        let pulls = PullQueue { pulls: pull_tx, announces: announce_tx };
         let code = CodePairing::new(endpoint.id(), store.clone(), pulls.clone());
         if let Some(mdns) = mdns {
             code.watch(mdns);
@@ -146,25 +146,19 @@ impl Node {
             test_stop_after: std::sync::atomic::AtomicU64::new(u64::MAX),
         });
         node.serve_pulls(pull_rx);
+        node.serve_announces(announce_rx);
         Ok(node)
     }
 
     /// Work through `PullQueue` until the node is dropped.
-    fn serve_pulls(self: &Arc<Self>, mut rx: mpsc::UnboundedReceiver<Work>) {
+    fn serve_pulls(self: &Arc<Self>, mut rx: mpsc::UnboundedReceiver<String>) {
         let node = Arc::downgrade(self);
         tokio::spawn(async move {
-            while let Some(work) = rx.recv().await {
+            while let Some(peer) = rx.recv().await {
                 let Some(node) = node.upgrade() else { break };
                 if node.endpoint().is_closed() {
                     break;
                 }
-                let peer = match work {
-                    Work::Pull(peer) => peer,
-                    Work::Announce => {
-                        node.announce();
-                        continue;
-                    }
-                };
                 let mut report = SyncReport::default();
                 {
                     let _guard = node.sync_lock.lock().await;
@@ -179,6 +173,20 @@ impl Node {
                 }
                 report.downloaded = node.download_missing().await;
                 let _ = node.synced.send(report);
+            }
+        });
+    }
+
+    /// Work through `PullQueue` announces until the node is dropped.
+    fn serve_announces(self: &Arc<Self>, mut rx: mpsc::UnboundedReceiver<()>) {
+        let node = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while rx.recv().await.is_some() {
+                let Some(node) = node.upgrade() else { break };
+                if node.endpoint().is_closed() {
+                    break;
+                }
+                node.announce();
             }
         });
     }

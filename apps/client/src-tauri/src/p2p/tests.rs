@@ -300,12 +300,33 @@ async fn lan_revocation_sticks_and_a_re_pair_clears_it() {
     assert!(c.node.sync_peer(&b.node.id()).await.is_err(), "B refuses C");
     assert!(c.node.sync_peer(&a.node.id()).await.is_err(), "A refuses C");
 
-    // Pairing C again on A clears the revocation on B too, without B syncing.
-    a.pair_with(&c).await;
+    // A pull from C that was already on its way when C was revoked is refused.
+    let page = super::store::Page { records: vec![], cursor: 0, more: false };
+    assert!(a.store.apply_page(&c_id, &page).is_err());
+
+    // Pairing C again on A (A hosting the invite) clears the revocation on B too, without
+    // B syncing.
+    c.pair_with(&a).await;
     eventually("B trusts C again", || b.store.is_peer(&c_id).unwrap()).await;
     c.sync().await;
     settle(&[&a, &b, &c]).await;
     assert!(a.store.is_peer(&c_id).unwrap() && b.store.is_peer(&c_id).unwrap());
+
+    // A second cycle, re-paired from the joining side this time.
+    b.store.revoke_peer(&c_id).unwrap();
+    b.node.announce();
+    eventually("A hears of the second revocation", || !a.store.is_peer(&c_id).unwrap()).await;
+    a.pair_with(&c).await;
+    eventually("B trusts C again", || b.store.is_peer(&c_id).unwrap()).await;
+    settle(&[&a, &b, &c]).await;
+    assert!(a.store.is_peer(&c_id).unwrap() && b.store.is_peer(&c_id).unwrap());
+
+    // Nobody serves C the record about itself.
+    for d in [&a, &b] {
+        let page = d.store.serve_pull(&c_id, 0, &[KIND_PEER.to_string()], 1000).unwrap();
+        assert!(page.records.iter().all(|r| r.id != c_id));
+        assert!(!page.records.is_empty());
+    }
 
     for d in [&a, &b, &c] {
         d.node.shutdown().await;
