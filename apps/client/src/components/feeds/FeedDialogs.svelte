@@ -10,7 +10,6 @@
     feedUI, folderNames, addFeed, updateFeed, removeFeed, refresh, selectSource, loadFeeds, articles,
   } from "../../lib/feeds.svelte";
   import { importOpmlFlow } from "../../lib/opml";
-  import { scheduleSync } from "../../lib/sync";
   import { toast, confirmDialog } from "../../lib/ui.svelte";
   import { errMsg } from "../../lib/util";
 
@@ -85,6 +84,26 @@
   }
 
   // ---- context menu ----
+  async function keepFeedLocal(f: Feed) {
+    const ok = await confirmDialog({
+      title: `Keep “${f.title}” on this device only?`,
+      message:
+        "It stops syncing from now on, along with what you've read and starred in it. Your other devices keep their copy but won't get updates.",
+      confirmLabel: "Keep on this device",
+    });
+    if (ok) await setFeedScope(f, "local");
+  }
+
+  async function setFeedScope(f: Feed, scope: Feed["scope"]) {
+    try {
+      await api.setScope("feed", f.id, scope);
+      await loadFeeds();
+      toast(scope === "local" ? `${f.title} is kept on this device only` : `${f.title} syncs to your devices`, "success");
+    } catch (err) {
+      toast(`Couldn't change that: ${errMsg(err)}`, "error");
+    }
+  }
+
   async function unsubscribe(f: Feed) {
     const ok = await confirmDialog({
       title: `Unsubscribe from “${f.title}”?`,
@@ -106,7 +125,6 @@
       const n = await api.markAllRead(f.id);
       await loadFeeds();
       articles.version++;
-      scheduleSync();
       toast(n ? `Marked ${n} as read` : "Nothing unread", "success");
     } catch (err) {
       toast(errMsg(err), "error");
@@ -133,6 +151,11 @@
       { label: "Copy feed URL", icon: "copy", run: () => copy(f.url) },
     ];
     if (f.site_url) items.push({ label: "Open website", icon: "external", run: () => openUrl(f.site_url).catch(() => window.open(f.site_url, "_blank")) });
+    items.push(
+      f.scope === "local"
+        ? { label: "Sync to my devices", icon: "cloud", run: () => setFeedScope(f, "synced") }
+        : { label: "Keep on this device only", icon: "device", run: () => keepFeedLocal(f) },
+    );
     items.push({ label: "Unsubscribe", icon: "trash", danger: true, run: () => unsubscribe(f) });
     return items;
   });

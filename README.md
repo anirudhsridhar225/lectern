@@ -1,16 +1,17 @@
 # Lectern
 
-An all-in-one reader — **RSS feeds, EPUBs and PDFs** — for desktop, Android and iOS,
-synced across devices through a self-hostable, multi-user server.
+An all-in-one reader — **RSS feeds, EPUBs and PDFs** — for desktop, Android and iOS.
+Everything lives on your device. Pair your devices and sync them directly over the same
+Wi-Fi whenever you choose: no account, no server.
 
 ```
 apps/client/      Tauri v2 app
   src/            Svelte 5 + TypeScript UI (feeds, library, readers, settings)
-  src-tauri/      Rust core: SQLite store, feed fetching/parsing, library files, sign-in + sync client
+  src-tauri/      Rust core: SQLite store, feed fetching/parsing, library files, P2P sync (iroh)
 apps/site/        Landing page (static Vite + Svelte; `mise run dev:site`, deploy apps/site/dist)
-crates/server/    Sync + accounts server (axum + Postgres + content-addressed blob store)
-crates/proto/     Wire types shared by app and server
-deploy/           Server Dockerfile and production compose example
+crates/proto/     Wire types (records, P2P protocols)
+crates/server/    The old sync + accounts server. The app no longer uses it; it's being removed.
+deploy/           Server Dockerfile and production compose example (goes with the server)
 scripts/          env.sh (toolchain env), android.sh (build/install/dev)
 docs/             building.md, ios.md
 ```
@@ -21,23 +22,21 @@ docs/             building.md, ios.md
 - **Library drawer**: every PDF and EPUB with covers, progress, "Continue reading", filters/sort.
 - **PDF viewer** (pdf.js): lazy continuous scroll, zoom/pinch, outline, jump to page, dark pages.
 - **EPUB reader** (epub.js): paginated or scrolled, TOC, fonts/size/spacing, light/sepia/dark.
-- **Sync**: feeds, read/starred state, library metadata + covers, reading position, and the
-  book files themselves. Last-writer-wins per record; works offline and catches up later.
-- **Accounts**: email + password, passkeys, Google and Apple sign-in; per-device sessions
-  you can sign out remotely.
+- **Device-to-device sync** on the same Wi-Fi or LAN: feeds, read/starred state, library
+  metadata + covers, reading position, and the book files themselves. Pair by comparing a
+  6-digit code (or a QR code), then tap **Sync now** when you want both devices up to date.
+  Nothing syncs on its own. Choose per device what syncs, and keep any feed or book on
+  one device only. Last-writer-wins per record; works offline.
 
 ## Quick start
 ```sh
 mise install && pnpm install
-cp .env.example .env
-mise run db:up          # Postgres + Mailpit (needs Docker)
-mise run dev:server     # server on http://localhost:8787
 mise run dev            # desktop app (Arch needs: sudo pacman -S webkit2gtk-4.1 libappindicator-gtk3 librsvg)
 
 # Android
 scripts/android.sh build && scripts/android.sh install
 ```
-Then in the app: **Settings → Account & sync** → server URL → **Sign in**.
-See `docs/building.md` for server configuration, Google/Apple setup and deployment.
+To sync two devices: **Settings → Devices → Pair a device** on one, **Join a device** on the
+other, and check that both show the same code. See `docs/building.md` for building.
 
 iOS must be built on a Mac — see `docs/ios.md`.

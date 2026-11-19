@@ -3,7 +3,7 @@
   import { onMount, untrack } from "svelte";
   import { api, type Book } from "../../lib/api";
   import { nav } from "../../lib/nav.svelte";
-  import { getEpubjs, toArrayBuffer } from "../../lib/bookmeta";
+  import { getEpubjs, skipBrokenSpineItems, toArrayBuffer, withTimeout } from "../../lib/bookmeta";
   import IconButton from "../common/IconButton.svelte";
   import Icon from "../common/Icon.svelte";
   import { displayTitle } from "../library/util";
@@ -367,9 +367,16 @@
         const ePub = await getEpubjs();
         epub = ePub(toArrayBuffer(data));
         epub.spine.hooks.content.register((doc: Document) => sanitizeSection(doc));
-        await epub.ready;
+        // epub.js can fail inside a promise it never settles (a malformed book), which
+        // used to leave "Opening…" spinning forever. Every step gets a deadline.
+        const broken = "This book didn't open. Its file may be damaged or in a layout Lectern can't read.";
+        await withTimeout(Promise.all([epub.loaded.spine, epub.loaded.metadata, epub.loaded.resources]), 45000, broken);
         if (destroyed) return;
-        const navigation = await epub.loaded.navigation;
+        // A missing table of contents is not fatal: open without one.
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        type Nav = { toc?: any[] };
+        const navigation = await withTimeout<Nav>(epub.loaded.navigation, 10000, "no toc").catch(() => null);
+        skipBrokenSpineItems(epub);
         toc = mapToc(navigation?.toc ?? []);
         tocSpine = flattenToc(toc).map((item) => {
           const href = (tocHref.get(item.id) || "").split("#")[0];
@@ -377,7 +384,7 @@
           try { index = epub.spine.get(href)?.index ?? -1; } catch { /* ignore */ }
           return { item, index };
         });
-        await createRendition(book.location || undefined);
+        await withTimeout(createRendition(book.location || undefined), 45000, broken);
         if (destroyed) return;
         ready = true;
         showChrome();
@@ -553,6 +560,11 @@
 </div>
 
 <style>
+  /* The book's own document has no color-scheme (so: light). When that differs from the
+     frame's, browsers paint the frame on an opaque white canvas, which in the dark theme
+     put light text on a white page. Keep the frame light so it stays transparent and the
+     page color comes from .epub. */
+  .epub :global(iframe) { color-scheme: light; }
   .epub {
     position: absolute; inset: 0; background: var(--bg); color: var(--fg); overflow: hidden;
     transition: background-color .3s var(--ease);

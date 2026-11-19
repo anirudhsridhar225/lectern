@@ -33,23 +33,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
+    },
     "iOS": {
-      "minimumSystemVersion": "14.0"
+      "minimumSystemVersion": "15.0",
+      "frameworks": ["SystemConfiguration"]
     },
     "android": {
       "minSdkVersion": 24
-    }
-  },
-  "plugins": {
-    "deep-link": {
-      "mobile": [
-        {
-          "scheme": [
-            "lectern"
-          ],
-          "appLink": false
-        }
-      ]
     }
   }
 }

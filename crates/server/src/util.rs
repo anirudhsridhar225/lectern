@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::{rngs::SysRng, TryRng};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 
 /// 256-bit random token, base64url (no padding). Used for refresh tokens,
 /// authorization codes and email links. Only its `hash()` is stored.
@@ -40,8 +41,14 @@ pub fn normalize_email(s: &str) -> Option<String> {
     .then_some(s)
 }
 
-pub fn ms(t: chrono::DateTime<chrono::Utc>) -> i64 {
-    t.timestamp_millis()
+/// Unix time in seconds, for expiry checks.
+pub fn now() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
+}
+
+/// Unix time in milliseconds, the timestamp format of the API.
+pub fn ms(t: OffsetDateTime) -> i64 {
+    (t.unix_timestamp_nanos() / 1_000_000) as i64
 }
 
 #[cfg(test)]
@@ -55,6 +62,13 @@ mod tests {
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         ));
         assert!(!pkce_matches("wrong", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
+    }
+
+    #[test]
+    fn ms_is_unix_milliseconds() {
+        let t = OffsetDateTime::from_unix_timestamp_nanos(1_794_000_000_123_456_789).unwrap();
+        assert_eq!(ms(t), 1_794_000_000_123);
+        assert_eq!(ms(OffsetDateTime::UNIX_EPOCH), 0);
     }
 
     #[test]

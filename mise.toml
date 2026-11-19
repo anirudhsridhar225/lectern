@@ -56,6 +56,10 @@ run = "scripts/android.sh build"
 [tasks."android:dev"]
 run = "scripts/android.sh dev"
 
+[tasks."test:ui"]
+description = "Client Devices/sync UI in headless Chromium against a fake core (no server needed)"
+run = ["pnpm -C apps/client build", "node scripts/e2e/devices-ui.mjs"]
+
 [tasks."test:browser"]
 description = "Hosted sign-in pages + passkeys in headless Chromium (needs db:up and dev:server running)"
 run = ["node scripts/e2e/hosted-pages.mjs", "node scripts/e2e/passkeys.mjs"]
