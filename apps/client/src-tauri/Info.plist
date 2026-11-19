@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the macOS app's Info.plist by the Tauri CLI. iOS uses Info.ios.plist. -->
+<plist version="1.0">
+<dict>
+    <!-- Finding and syncing with your devices on the same Wi-Fi (iroh mDNS: _irohv1._udp).
+         macOS 15+ asks the user before an app may talk to the local network. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Lectern looks for your other devices on this network so they can pair and sync directly.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_irohv1._udp</string>
+    </array>
+</dict>
+</plist>

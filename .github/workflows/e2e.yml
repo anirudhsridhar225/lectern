@@ -1,0 +1,84 @@
+name: E2E
+
+# Multi-node P2P sync (issue #5): real iroh nodes in one process, one database each.
+# Lectern syncs on the local network only: direct addresses and mDNS, no relays. No second
+# machine needed. See apps/client/src-tauri/src/p2p/tests.rs.
+#
+# Unprivileged triggers only (no pull_request_target / workflow_run), no secrets, and a
+# read-only token, so running fork code here is safe.
+on:
+  pull_request:
+  push:
+    # p2p: the integration branch every P2P phase merges into before main.
+    branches: [main, p2p]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  NODE_VERSION: "22"
+
+jobs:
+  p2p:
+    name: p2p
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      # tauri::generate_context! needs apps/client/dist to compile the client crate.
+      - name: Frontend build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -C apps/client build
+
+      - name: Build tests
+        id: build
+        run: cargo test -p lectern --lib --locked --no-run
+
+      # Each path is its own step so one failing path doesn't hide the others.
+      - name: LAN (direct addresses)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test -p lectern --lib --locked p2p::tests::lan_ -- --nocapture
+
+      - name: mDNS (code pairing, rediscovery after an address change)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test -p lectern --lib --locked p2p::tests::mdns_ -- --nocapture
+
+      # Guard against a filter that silently matches nothing after a rename.
+      - name: Every path ran
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          listed=$(cargo test -p lectern --lib --locked p2p::tests:: -- --list --format terse)
+          for path in lan_ mdns_; do
+            grep -q "p2p::tests::${path}" <<<"$listed" || { echo "no tests for ${path}"; exit 1; }
+          done

@@ -1,0 +1,500 @@
+//! Local-first P2P sync over iroh (see docs/plans/p2p-local-first.md).
+//!
+//! - `lectern/pair/1`: a device shows a one-time ticket; another device dials it with the
+//!   token, and each adds the other as a trusted peer (a synced `peer` record, so
+//!   pairing one device propagates to the rest).
+//! - `lectern/sync/1`: pull-based. A device asks a peer for changelog entries after its
+//!   cursor; the peer answers with records, filtered by selective sync on both sides.
+//!   After pulling, a device "pokes" the peer if it has newer changes, and the peer pulls
+//!   back once, so one tap of Sync brings both devices up to date.
+//!
+//! Local network only (mDNS, no relays), and nothing syncs on its own: a round runs when
+//! the user taps Sync, right after pairing, or when a peer pokes after its own round.
+//!
+//! - `lectern/pair-code/1`: pairing on the LAN by comparing a 6-digit code on both
+//!   screens instead of a ticket (see `code_pair`).
+//! - `lectern/blob/1`: book files by sha256, verified and resumable (see `blob`).
+mod blob;
+mod code_pair;
+pub mod commands;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use base64::Engine as _;
+pub use blob::{BlobError, FetchStats};
+use code_pair::{CodePairHandler, CodePairing};
+pub use code_pair::{CodeSession, NearbyDevice, PairEvent};
+use iroh::{
+    endpoint::{presets, Connection},
+    protocol::{AcceptError, ProtocolHandler, Router},
+    Endpoint, EndpointAddr, EndpointId, RelayMode,
+};
+use iroh_mdns_address_lookup::MdnsAddressLookup;
+use lectern_proto::p2p::*;
+use serde::{de::DeserializeOwned, Serialize};
+pub use store::{PeerInfo, Store};
+use tokio::sync::{broadcast, mpsc};
+
+/// How long a pairing ticket stays valid.
+const INVITE_TTL: Duration = Duration::from_secs(10 * 60);
+/// Largest pairing request accepted from a not-yet-paired device.
+const MAX_PAIR_REQUEST: usize = 64 * 1024;
+/// Records per pull request.
+const PAGE: u32 = 500;
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct SyncReport {
+    /// Records pulled that changed local state.
+    pub pulled: usize,
+    pub peers_ok: usize,
+    pub peers_failed: usize,
+    /// Book files downloaded after the round (automatic download policy only).
+    #[serde(default)]
+    pub downloaded: usize,
+}
+
+/// Peers to pull from once, outside a user-started round: one that just paired with us,
+/// or one that poked us after its own round.
+#[derive(Clone)]
+struct PullQueue(mpsc::UnboundedSender<String>);
+
+impl PullQueue {
+    fn push(&self, node_id: String) {
+        let _ = self.0.send(node_id);
+    }
+}
+
+type Invites = Arc<Mutex<HashMap<String, Instant>>>;
+
+pub struct Node {
+    router: Router,
+    store: Arc<Store>,
+    invites: Invites,
+    code: Arc<CodePairing>,
+    /// A pull that a peer started (see `PullQueue`) changed local state.
+    synced: broadcast::Sender<SyncReport>,
+    /// Held for the duration of a sync round (and by cursor resets).
+    pub sync_lock: tokio::sync::Mutex<()>,
+    downloads: blob::DownloadLocks,
+    /// Tests: abort a download once this many bytes are on disk ("kill mid-transfer").
+    #[cfg(test)]
+    test_stop_after: std::sync::atomic::AtomicU64,
+}
+
+impl Node {
+    /// Local network only: no relays, no internet address lookup; peers are found with
+    /// mDNS or at the address they had when they paired.
+    pub async fn spawn(store: Arc<Store>) -> anyhow::Result<Arc<Self>> {
+        let key = store.secret_key()?;
+        let mdns = MdnsAddressLookup::builder().build(key.public())?;
+        let builder = Endpoint::builder(presets::Minimal)
+            .secret_key(key)
+            .alpns(vec![ALPN_SYNC.to_vec(), ALPN_PAIR.to_vec(), ALPN_PAIR_CODE.to_vec(), ALPN_BLOB.to_vec()])
+            .relay_mode(RelayMode::Disabled)
+            .address_lookup(mdns.clone());
+        Self::with_builder(store, builder, Some(mdns)).await
+    }
+
+    /// `mdns`, if set, must already be one of `builder`'s address lookups; it also feeds
+    /// the "Nearby" list for code pairing.
+    async fn with_builder(
+        store: Arc<Store>,
+        builder: iroh::endpoint::Builder,
+        mdns: Option<MdnsAddressLookup>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let endpoint = builder.bind().await?;
+        let invites: Invites = Default::default();
+        let (pull_tx, pull_rx) = mpsc::unbounded_channel();
+        let pulls = PullQueue(pull_tx);
+        let code = CodePairing::new(endpoint.id(), store.clone(), pulls.clone());
+        if let Some(mdns) = mdns {
+            code.watch(mdns);
+        }
+        let router = Router::builder(endpoint)
+            .accept(ALPN_SYNC, SyncHandler { store: store.clone(), pulls: pulls.clone() })
+            .accept(ALPN_PAIR, PairHandler { store: store.clone(), invites: invites.clone(), pulls })
+            .accept(ALPN_PAIR_CODE, CodePairHandler(code.clone()))
+            .accept(ALPN_BLOB, blob::BlobHandler { store: store.clone() })
+            .spawn();
+        let node = Arc::new(Self {
+            router,
+            store,
+            invites,
+            code,
+            synced: broadcast::channel(16).0,
+            sync_lock: Default::default(),
+            downloads: Default::default(),
+            #[cfg(test)]
+            test_stop_after: std::sync::atomic::AtomicU64::new(u64::MAX),
+        });
+        node.serve_pulls(pull_rx);
+        Ok(node)
+    }
+
+    /// Work through `PullQueue` until the node is dropped.
+    fn serve_pulls(self: &Arc<Self>, mut rx: mpsc::UnboundedReceiver<String>) {
+        let node = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some(peer) = rx.recv().await {
+                let Some(node) = node.upgrade() else { break };
+                if node.endpoint().is_closed() {
+                    break;
+                }
+                let mut report = SyncReport::default();
+                {
+                    let _guard = node.sync_lock.lock().await;
+                    // Never poke back: the peer has just synced with us.
+                    match node.sync_peer_with(&peer, false).await {
+                        Ok(n) => {
+                            report.pulled = n;
+                            report.peers_ok = 1;
+                        }
+                        Err(_) => report.peers_failed = 1,
+                    }
+                }
+                report.downloaded = node.download_missing().await;
+                let _ = node.synced.send(report);
+            }
+        });
+    }
+
+    /// Reports of pulls that peers started (a poke, or pairing with us).
+    pub fn sync_events(&self) -> broadcast::Receiver<SyncReport> {
+        self.synced.subscribe()
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        self.router.endpoint()
+    }
+
+    pub fn id(&self) -> String {
+        self.endpoint().id().to_string()
+    }
+
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.router.shutdown().await;
+    }
+
+    /// A one-time pairing ticket (show as QR or text). Valid for 10 minutes.
+    pub fn create_invite(&self) -> anyhow::Result<Invite> {
+        let token = hex::encode(rand::random::<[u8; 16]>());
+        {
+            let mut invites = self.invites.lock().unwrap_or_else(|e| e.into_inner());
+            invites.retain(|_, at| at.elapsed() < INVITE_TTL);
+            invites.insert(token.clone(), Instant::now());
+        }
+        let addr = compact_addr(self.endpoint().addr());
+        let ticket = Ticket { addr: serde_json::to_value(addr)?, token, name: self.store.device_name()? };
+        let json = serde_json::to_vec(&ticket)?;
+        Ok(Invite {
+            ticket: format!("{TICKET_PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)),
+            expires_at: crate::db::now_ms() + INVITE_TTL.as_millis() as i64,
+        })
+    }
+
+    /// Join the device that created `ticket`. Returns its name. Syncs once right away;
+    /// book files follow in the background (`fetch_after_pairing`).
+    pub async fn pair(self: &Arc<Self>, ticket: &str) -> anyhow::Result<String> {
+        let ticket = parse_ticket(ticket)?;
+        let addr: EndpointAddr = serde_json::from_value(ticket.addr)?;
+        anyhow::ensure!(addr.id != self.endpoint().id(), "That ticket is from this device");
+        let conn = self.endpoint().connect(addr.clone(), ALPN_PAIR).await?;
+        let req = PairRequest {
+            token: ticket.token,
+            name: self.store.device_name()?,
+            addr: serde_json::to_value(self.endpoint().addr())?,
+        };
+        let resp: PairResponse = request(&conn, &req).await?;
+        conn.close(0u32.into(), b"paired");
+        let name = match resp {
+            PairResponse::Ok { name } => name,
+            PairResponse::Rejected { reason } => anyhow::bail!("Pairing refused: {reason}"),
+        };
+        let id = addr.id.to_string();
+        self.store.add_peer_at(&id, &name, Some(&serde_json::to_string(&addr)?))?;
+        self.sync_peer(&id).await?;
+        self.fetch_after_pairing();
+        Ok(name)
+    }
+
+    /// After the first sync with a new peer, fetch the book files it brought (download
+    /// policy permitting), so the books are really on this device. Reported through
+    /// `sync_events` like any other sync, so the library refreshes.
+    fn fetch_after_pairing(self: &Arc<Self>) {
+        let node = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let Some(node) = node.upgrade() else { return };
+            let downloaded = node.download_missing().await;
+            if downloaded > 0 {
+                let _ = node.synced.send(SyncReport { downloaded, ..Default::default() });
+            }
+        });
+    }
+
+    /// Accept code pairing and advertise it on the LAN (while "Pair a device" is open).
+    pub fn set_pairing_open(&self, open: bool) -> anyhow::Result<()> {
+        self.code.set_open(self.endpoint(), open)
+    }
+
+    /// Devices on this network that have "Pair a device" open.
+    pub fn nearby(&self) -> Vec<NearbyDevice> {
+        self.code.nearby()
+    }
+
+    /// Code-pairing events for both roles (host prompts and results).
+    pub fn pair_events(&self) -> tokio::sync::broadcast::Receiver<PairEvent> {
+        self.code.subscribe()
+    }
+
+    /// Start code pairing with a nearby device. Returns the code to compare; the result
+    /// arrives as `PairEvent::Done`, after which this device syncs with the new peer.
+    pub async fn pair_nearby(self: &Arc<Self>, node_id: &str) -> anyhow::Result<CodeSession> {
+        let node = Arc::downgrade(self);
+        self.code
+            .join(self.endpoint(), node_id, move |id| async move {
+                if let Some(node) = node.upgrade() {
+                    let _ = node.sync_peer(&id).await;
+                    node.fetch_after_pairing();
+                }
+            })
+            .await
+    }
+
+    /// The local user's verdict on a code-pairing session. False if it's no longer waiting.
+    pub fn decide_pairing(&self, session: u64, accept: bool) -> bool {
+        self.code.decide(session, accept)
+    }
+
+    async fn connect_peer(&self, node_id: &str) -> anyhow::Result<Connection> {
+        let id: EndpointId = node_id.parse()?;
+        let addr = match self.store.peer_addr(node_id)? {
+            Some(json) => serde_json::from_str::<EndpointAddr>(&json).unwrap_or_else(|_| EndpointAddr::new(id)),
+            None => EndpointAddr::new(id),
+        };
+        Ok(self.endpoint().connect(addr, ALPN_SYNC).await?)
+    }
+
+    /// Pull everything new from one peer, then poke it if we have changes it hasn't heard about.
+    pub async fn sync_peer(&self, node_id: &str) -> anyhow::Result<usize> {
+        self.sync_peer_with(node_id, true).await
+    }
+
+    async fn sync_peer_with(&self, node_id: &str, poke: bool) -> anyhow::Result<usize> {
+        let result = self.sync_peer_inner(node_id, poke).await;
+        self.store.record_attempt(node_id, result.as_ref().err().map(|e| format!("{e:#}")).as_deref())?;
+        result
+    }
+
+    async fn sync_peer_inner(&self, node_id: &str, poke: bool) -> anyhow::Result<usize> {
+        let conn = tokio::time::timeout(Duration::from_secs(20), self.connect_peer(node_id))
+            .await
+            .map_err(|_| anyhow::anyhow!("timed out connecting"))??;
+        let mut changed = 0;
+        loop {
+            let req = SyncRequest::Pull {
+                since: self.store.cursor(node_id)?,
+                kinds: self.store.enabled_kinds()?,
+                limit: PAGE,
+            };
+            let SyncResponse::Records { records, cursor, more } = request(&conn, &req).await? else {
+                anyhow::bail!("unexpected response to pull");
+            };
+            changed += self.store.apply_page(node_id, &store::Page { records, cursor, more })?;
+            if !more {
+                break;
+            }
+        }
+        let seq = self.store.max_seq()?;
+        if poke && seq > self.store.poked_seq(node_id)? {
+            let _: SyncResponse = request(&conn, &SyncRequest::Poke).await?;
+            self.store.set_poked_seq(node_id, seq)?;
+        }
+        conn.close(0u32.into(), b"done");
+        Ok(changed)
+    }
+
+    /// One round with every paired device (the Sync button). Unreachable peers are
+    /// recorded, not fatal. Book files are fetched afterwards under the download policy.
+    pub async fn sync_now(&self) -> anyhow::Result<SyncReport> {
+        let mut report = self.sync_all().await?;
+        report.downloaded = self.download_missing().await;
+        Ok(report)
+    }
+
+    /// One round with every paired device. Unreachable peers are recorded, not fatal.
+    pub async fn sync_all(&self) -> anyhow::Result<SyncReport> {
+        let _guard = self.sync_lock.lock().await;
+        let mut report = SyncReport::default();
+        for peer in self.store.peers(&self.id())? {
+            match self.sync_peer(&peer.node_id).await {
+                Ok(n) => {
+                    report.pulled += n;
+                    report.peers_ok += 1;
+                }
+                Err(_) => report.peers_failed += 1,
+            }
+        }
+        Ok(report)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Invite {
+    pub ticket: String,
+    /// ms since epoch.
+    pub expires_at: i64,
+}
+
+/// Keep tickets short enough for a comfortable QR code: a handful of addresses another
+/// device on the network could plausibly reach (no link-local IPv6).
+fn compact_addr(addr: EndpointAddr) -> EndpointAddr {
+    use iroh::TransportAddr;
+    let mut ips = 0;
+    let addrs = addr.addrs.into_iter().filter(|a| match a {
+        TransportAddr::Ip(sa) => {
+            let keep = match sa.ip() {
+                std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+                std::net::IpAddr::V4(_) => true,
+            };
+            ips += keep as usize;
+            keep && ips <= 4
+        }
+        _ => false,
+    });
+    EndpointAddr::from_parts(addr.id, addrs)
+}
+
+fn parse_ticket(s: &str) -> anyhow::Result<Ticket> {
+    let body = s.trim().strip_prefix(TICKET_PREFIX).ok_or_else(|| anyhow::anyhow!("Not a Lectern pairing ticket"))?;
+    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body)?;
+    Ok(serde_json::from_slice(&json)?)
+}
+
+/// One request/response on a fresh bi-stream.
+async fn request<Req: Serialize, Resp: DeserializeOwned>(conn: &Connection, req: &Req) -> anyhow::Result<Resp> {
+    let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(&serde_json::to_vec(req)?).await?;
+    send.finish()?;
+    let bytes = recv.read_to_end(MAX_MESSAGE).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Serve requests on `conn` until the client closes it.
+/// Request/response loop for one connection. `max` bounds a request's size and
+/// `read_timeout` how long reading it may take.
+async fn serve<Req, Resp, F>(
+    conn: &Connection,
+    max: usize,
+    read_timeout: Option<Duration>,
+    mut handle: F,
+) -> Result<(), AcceptError>
+where
+    Req: DeserializeOwned,
+    Resp: Serialize,
+    F: FnMut(Req) -> anyhow::Result<Resp>,
+{
+    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+        let read = recv.read_to_end(max);
+        let bytes = match read_timeout {
+            Some(t) => tokio::time::timeout(t, read)
+                .await
+                .map_err(|_| AcceptError::from(std::io::Error::other("request timed out")))?,
+            None => read.await,
+        }
+        .map_err(AcceptError::from_err)?;
+        let resp = serde_json::from_slice(&bytes)
+            .map_err(anyhow::Error::from)
+            .and_then(&mut handle)
+            .map_err(|e| AcceptError::from(std::io::Error::other(format!("{e:#}"))))?;
+        let body = serde_json::to_vec(&resp).map_err(AcceptError::from_err)?;
+        send.write_all(&body).await.map_err(AcceptError::from_err)?;
+        send.finish()?;
+    }
+    Ok(())
+}
+
+struct SyncHandler {
+    store: Arc<Store>,
+    pulls: PullQueue,
+}
+
+impl fmt::Debug for SyncHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SyncHandler")
+    }
+}
+
+impl ProtocolHandler for SyncHandler {
+    async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        let remote = conn.remote_id().to_string();
+        if !self.store.is_peer(&remote).unwrap_or(false) {
+            conn.close(1u32.into(), b"not paired");
+            return Err(AcceptError::from(std::io::Error::other("not a paired device")));
+        }
+        let remote_id = remote.clone();
+        serve(&conn, MAX_MESSAGE, None, |req: SyncRequest| match req {
+            SyncRequest::Pull { since, kinds, limit } => {
+                let page = self.store.serve_pull(since, &kinds, limit)?;
+                Ok(SyncResponse::Records { records: page.records, cursor: page.cursor, more: page.more })
+            }
+            SyncRequest::Poke => {
+                self.pulls.push(remote_id.clone());
+                Ok(SyncResponse::Ack)
+            }
+        })
+        .await
+    }
+}
+
+struct PairHandler {
+    store: Arc<Store>,
+    invites: Invites,
+    pulls: PullQueue,
+}
+
+impl fmt::Debug for PairHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PairHandler")
+    }
+}
+
+impl PairHandler {
+    fn handle(&self, remote: EndpointId, req: PairRequest) -> anyhow::Result<PairResponse> {
+        let valid = {
+            let mut invites = self.invites.lock().unwrap_or_else(|e| e.into_inner());
+            // Single use: removed whether or not it has expired.
+            invites.remove(&req.token).is_some_and(|at| at.elapsed() < INVITE_TTL)
+        };
+        if !valid {
+            return Ok(PairResponse::Rejected { reason: "the ticket expired or was already used".into() });
+        }
+        let id = remote.to_string();
+        // Only trust addresses that belong to the authenticated remote.
+        let addr = serde_json::from_value::<EndpointAddr>(req.addr).ok().filter(|a| a.id == remote);
+        let addr = addr.as_ref().map(serde_json::to_string).transpose()?;
+        self.store.add_peer_at(&id, req.name.trim(), addr.as_deref())?;
+        self.pulls.push(id);
+        Ok(PairResponse::Ok { name: self.store.device_name()? })
+    }
+}
+
+impl ProtocolHandler for PairHandler {
+    async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        let remote = conn.remote_id();
+        // Anyone on the network can reach this before pairing: a pair request is a token,
+        // a name and an address, so a few KB is plenty, and it must arrive promptly.
+        serve(&conn, MAX_PAIR_REQUEST, Some(Duration::from_secs(20)), |req: PairRequest| self.handle(remote, req)).await
+    }
+}

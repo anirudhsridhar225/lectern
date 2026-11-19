@@ -53,6 +53,42 @@ export function getEpubjs(): Promise<(input: ArrayBuffer, opts?: object) => any>
   return epubPromise;
 }
 
+/**
+ * Some EPUBs list a spine entry whose id isn't in the manifest (converters like to add a
+ * `cover` that was never written). epub.js gives such a section no URL and then throws
+ * deep inside a promise when asked to show it, so the book never opens. Mark those
+ * sections non-linear: first(), next(), prev() and location generation all skip them.
+ * Returns how many readable sections are left.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function skipBrokenSpineItems(epub: any): number {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const items: any[] = epub?.spine?.spineItems ?? [];
+  for (const s of items) if (!s.href || !s.url) s.linear = false;
+  // An empty table-of-contents page in the reading order would be a blank first page.
+  if (epub?.navigation?.toc?.length === 0) {
+    for (const s of items) if ((s.properties ?? []).includes("nav")) s.linear = false;
+  }
+  // Never hide everything: a book with only "broken" sections should still try to open.
+  if (!items.some((s) => s.linear)) for (const s of items) if (s.href && s.url) s.linear = true;
+  return items.filter((s) => s.linear).length;
+}
+
+/**
+ * Rejects if `p` hasn't settled within `ms`. epub.js has promises that never settle on a
+ * malformed book (a manifest nav file missing from the zip leaves `loaded.navigation`
+ * pending forever), so every await on it needs a way out.
+ */
+export function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /** Exact ArrayBuffer for a Uint8Array view (copying only when it is a sub-view). */
 export function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
   if (u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength && u8.buffer instanceof ArrayBuffer) {
@@ -155,16 +191,19 @@ export async function extractEpubMeta(bytes: Uint8Array): Promise<ExtractedMeta>
   let author = "";
   let cover = "";
   try {
-    const md = await book.loaded.metadata;
+    const md = await withTimeout<{ title?: string; creator?: string }>(book.loaded.metadata, 20000, "EPUB metadata timed out");
     title = (md?.title ?? "").trim();
     author = (md?.creator ?? "").trim();
     try {
-      const url: string | null = await book.coverUrl();
+      const url: string | null = await withTimeout(book.coverUrl(), 20000, "EPUB cover timed out");
       if (url) cover = imageToJpeg(await loadImage(url));
     } catch (e) {
       console.warn("EPUB cover extraction failed", e);
     }
   } finally {
+    // epub.js is still unpacking when the metadata arrives; destroying it mid-way throws
+    // inside its own promise chain. Let that settle first.
+    try { await withTimeout(book.loaded.navigation, 5000, "EPUB navigation timed out"); } catch { /* ignore */ }
     try { book.destroy(); } catch { /* ignore */ }
   }
   return { title, author, cover };

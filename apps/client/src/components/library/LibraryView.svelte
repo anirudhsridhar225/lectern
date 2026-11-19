@@ -10,6 +10,8 @@
   import Icon from "../common/Icon.svelte";
   import type { PressPoint } from "./longpress";
   import { displayTitle, type MenuItem } from "./util";
+  import { confirmDialog, toast } from "../../lib/ui.svelte";
+  import { errMsg } from "../../lib/util";
 
   type Filter = "all" | "epub" | "pdf";
   type Sort = "opened" | "added" | "title";
@@ -30,8 +32,6 @@
   let editing = $state<{ book: Book; title: string; author: string } | null>(null);
   let deleting = $state<Book | null>(null);
   let busy = $state(false);
-  let toast = $state<{ text: string; error?: boolean } | null>(null);
-  let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
   $effect(() => {
     localStorage.setItem("lectern.library.filter", filter);
@@ -40,9 +40,9 @@
   });
 
   function showToast(text: string, error = false) {
-    toast = { text, error };
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast = null), error ? 5000 : 2600);
+    // The app-wide toasts: on a phone they sit at the top, wrap, and can be dismissed.
+    // This view used to draw its own at the bottom edge, where errors were hard to read.
+    toast(text, error ? "error" : "info");
   }
 
   let loadSeq = 0;
@@ -137,7 +137,7 @@
     }
     importing = null;
     if (errors.length) {
-      showToast(errors.length === 1 ? `Import failed — ${errors[0]}` : `${errors.length} files failed to import`, true);
+      showToast(errors.length === 1 ? `Import failed — ${errors[0]}` : `${errors.length} files failed to import. First: ${errors[0]}`, true);
     } else if (imported.length) {
       showToast(imported.length === 1 ? `Added “${displayTitle(imported[0])}”` : `Added ${imported.length} books`);
     }
@@ -236,10 +236,57 @@
               editing = { book: b, title: displayTitle(b), author: b.author };
             },
           },
+          ...syncItems(menu.book),
           { label: "Delete", icon: "trash", danger: true, action: () => (deleting = menu!.book) },
         ]
       : [],
   );
+
+  // ---------- selective sync ----------
+  function syncItems(b: Book): MenuItem[] {
+    const items: MenuItem[] =
+      b.scope === "local"
+        ? [{ label: "Sync to my devices", icon: "cloud", action: () => setScope(b, "synced") }]
+        : [{ label: "Keep on this device only", icon: "device", action: () => keepLocal(b) }];
+    if (b.local && b.scope === "synced") items.push({ label: "Remove download", icon: "cloud-off", action: () => removeDownload(b) });
+    return items;
+  }
+
+  async function keepLocal(b: Book) {
+    const ok = await confirmDialog({
+      title: `Keep “${displayTitle(b)}” on this device only?`,
+      message:
+        "It stops syncing from now on, along with your reading progress. Copies already on your other devices stay there but won't get updates.",
+      confirmLabel: "Keep on this device",
+    });
+    if (ok) await setScope(b, "local");
+  }
+
+  async function setScope(b: Book, scope: Book["scope"]) {
+    try {
+      await api.setScope("book", b.id, scope);
+      showToast(scope === "local" ? "Kept on this device only" : "Syncing to your devices");
+      await load();
+    } catch (e) {
+      showToast(`Couldn't change that: ${errMsg(e)}`, true);
+    }
+  }
+
+  async function removeDownload(b: Book) {
+    const ok = await confirmDialog({
+      title: "Remove the download?",
+      message: `“${displayTitle(b)}” stays in your library with your progress, and downloads again when you open it.`,
+      confirmLabel: "Remove download",
+    });
+    if (!ok) return;
+    try {
+      await api.removeDownload(b.id);
+      showToast("Download removed");
+      await load();
+    } catch (e) {
+      showToast(errMsg(e), true);
+    }
+  }
 
   async function saveEdit(e?: SubmitEvent) {
     e?.preventDefault();
@@ -417,10 +464,6 @@
     <div class="drop-overlay" aria-hidden="true">
       <div class="drop-card"><Icon name="import" size={34} /><span>Drop EPUB or PDF files to import</span></div>
     </div>
-  {/if}
-
-  {#if toast}
-    <div class="toast" class:error={toast.error} role="status">{toast.text}</div>
   {/if}
 </div>
 
@@ -609,7 +652,7 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  /* drop + toast */
+  /* drop */
   .drop-overlay {
     position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px;
     background: color-mix(in srgb, var(--bg) 70%, transparent); backdrop-filter: blur(4px);
@@ -620,14 +663,6 @@
     border: 2px dashed var(--accent); border-radius: var(--radius-l); color: var(--accent); font-weight: 600;
     background: var(--accent-soft);
   }
-  .toast {
-    position: fixed; left: 50%; bottom: calc(20px + var(--safe-bottom)); transform: translateX(-50%);
-    z-index: 70; max-width: min(92vw, 480px); padding: 11px 18px; border-radius: 999px;
-    background: var(--fg); color: var(--bg); font-size: 14px; font-weight: 500; box-shadow: var(--shadow);
-    animation: toast .25s var(--ease); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .toast.error { background: var(--accent); color: var(--accent-fg); white-space: normal; border-radius: var(--radius-m); }
-  @keyframes toast { from { opacity: 0; transform: translate(-50%, 12px); } }
   @keyframes fade { from { opacity: 0; } }
 
   /* dialogs */

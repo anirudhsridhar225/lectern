@@ -32,6 +32,8 @@ pub struct Feed {
     unread: i64,
     last_fetched: i64,
     last_error: Option<String>,
+    /// "synced" or "local" (Keep on this device only).
+    scope: String,
 }
 
 #[derive(Serialize)]
@@ -88,7 +90,8 @@ pub fn list_feeds(state: State<'_, AppState>) -> Result<Vec<Feed>> {
     let mut stmt = db.prepare(
         "SELECT f.id, f.url, f.title, f.site_url, f.folder, f.last_fetched, f.last_error,
            (SELECT COUNT(*) FROM articles a LEFT JOIN article_state s ON s.id=a.id
-             WHERE a.feed_id=f.id AND COALESCE(s.read,0)=0)
+             WHERE a.feed_id=f.id AND COALESCE(s.read,0)=0),
+           f.scope
          FROM feeds f WHERE f.deleted=0 ORDER BY f.folder COLLATE NOCASE, f.title COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -101,6 +104,7 @@ pub fn list_feeds(state: State<'_, AppState>) -> Result<Vec<Feed>> {
             last_fetched: r.get(5)?,
             last_error: r.get(6)?,
             unread: r.get(7)?,
+            scope: r.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -435,10 +439,19 @@ pub async fn add_feed(state: State<'_, AppState>, url: String, folder: Option<St
     let title = if parsed.title.trim().is_empty() { url.clone() } else { parsed.title.clone() };
     let mut db = state.db();
     db.execute(
-        "INSERT INTO feeds(id, url, title, site_url, folder, updated_at, device_id, deleted, dirty, last_fetched)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,0,1,?6)
+        "INSERT INTO feeds(id, url, title, site_url, folder, updated_at, device_id, deleted, dirty, last_fetched, scope)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,0,1,?6,?8)
          ON CONFLICT(id) DO UPDATE SET deleted=0, dirty=1, title=?3, site_url=?4, folder=?5, updated_at=?6, device_id=?7",
-        params![id, url, title, parsed.site_url, folder.unwrap_or_default(), now_ms(), state.device_id],
+        params![
+            id,
+            url,
+            title,
+            parsed.site_url,
+            folder.unwrap_or_default(),
+            now_ms(),
+            state.device_id,
+            crate::scope::default_scope(&db)?
+        ],
     )?;
     store_entries(&mut db, &id, &parsed.entries)?;
     Ok(id)
@@ -600,12 +613,13 @@ pub async fn import_opml(state: State<'_, AppState>, opml: String) -> Result<usi
     let found = parse_opml(&opml)?;
     let db = state.db();
     let now = now_ms();
+    let scope = crate::scope::default_scope(&db)?;
     for OpmlFeed { url: u, title, folder } in &found {
         db.execute(
-            "INSERT INTO feeds(id, url, title, folder, updated_at, device_id, deleted, dirty)
-             VALUES(?1,?2,?3,?4,?5,?6,0,1)
+            "INSERT INTO feeds(id, url, title, folder, updated_at, device_id, deleted, dirty, scope)
+             VALUES(?1,?2,?3,?4,?5,?6,0,1,?7)
              ON CONFLICT(id) DO UPDATE SET deleted=0, dirty=1, updated_at=?5, device_id=?6",
-            params![feed_id(u), u, if title.is_empty() { u } else { title }, folder, now, state.device_id],
+            params![feed_id(u), u, if title.is_empty() { u } else { title }, folder, now, state.device_id, scope],
         )?;
     }
     Ok(found.len())

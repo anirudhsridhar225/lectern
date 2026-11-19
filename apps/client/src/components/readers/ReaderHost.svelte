@@ -61,7 +61,7 @@
           <div class="err-icon"><Icon name="alert" size={30} /></div>
           <h2>Couldn't open this book</h2>
           <p>{error}</p>
-          {#if !book.local}<p class="hint">This book is stored on your sync server. Check your connection and sync settings.</p>{/if}
+          {#if !book.local}<p class="hint">The file is on another of your devices. Open Lectern on it, on the same Wi-Fi, and try again.</p>{/if}
           <div class="actions">
             <button class="btn" onclick={onclose}>Back to library</button>
             <button class="btn primary" onclick={() => attempt++}>Try again</button>
@@ -72,7 +72,7 @@
           <div class="cover"><BookCover {book} showCloud={false} /></div>
           <div class="msg">
             <span class="spinner"></span>
-            {book.local ? "Opening…" : "Downloading from sync server…"}
+            {book.local ? "Opening…" : "Getting it from your other device…"}
           </div>
         </div>
       {/if}
