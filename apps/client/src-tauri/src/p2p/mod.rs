@@ -45,6 +45,8 @@ use tokio::sync::{broadcast, mpsc};
 
 /// How long a pairing ticket stays valid.
 const INVITE_TTL: Duration = Duration::from_secs(10 * 60);
+/// Largest pairing request accepted from a not-yet-paired device.
+const MAX_PAIR_REQUEST: usize = 64 * 1024;
 /// Records per pull request.
 const PAGE: u32 = 500;
 
@@ -390,14 +392,28 @@ async fn request<Req: Serialize, Resp: DeserializeOwned>(conn: &Connection, req:
 }
 
 /// Serve requests on `conn` until the client closes it.
-async fn serve<Req, Resp, F>(conn: &Connection, mut handle: F) -> Result<(), AcceptError>
+/// Request/response loop for one connection. `max` bounds a request's size and
+/// `read_timeout` how long reading it may take.
+async fn serve<Req, Resp, F>(
+    conn: &Connection,
+    max: usize,
+    read_timeout: Option<Duration>,
+    mut handle: F,
+) -> Result<(), AcceptError>
 where
     Req: DeserializeOwned,
     Resp: Serialize,
     F: FnMut(Req) -> anyhow::Result<Resp>,
 {
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
-        let bytes = recv.read_to_end(MAX_MESSAGE).await.map_err(AcceptError::from_err)?;
+        let read = recv.read_to_end(max);
+        let bytes = match read_timeout {
+            Some(t) => tokio::time::timeout(t, read)
+                .await
+                .map_err(|_| AcceptError::from(std::io::Error::other("request timed out")))?,
+            None => read.await,
+        }
+        .map_err(AcceptError::from_err)?;
         let resp = serde_json::from_slice(&bytes)
             .map_err(anyhow::Error::from)
             .and_then(&mut handle)
@@ -428,7 +444,7 @@ impl ProtocolHandler for SyncHandler {
             return Err(AcceptError::from(std::io::Error::other("not a paired device")));
         }
         let remote_id = remote.clone();
-        serve(&conn, |req: SyncRequest| match req {
+        serve(&conn, MAX_MESSAGE, None, |req: SyncRequest| match req {
             SyncRequest::Pull { since, kinds, limit } => {
                 let page = self.store.serve_pull(since, &kinds, limit)?;
                 Ok(SyncResponse::Records { records: page.records, cursor: page.cursor, more: page.more })
@@ -477,6 +493,8 @@ impl PairHandler {
 impl ProtocolHandler for PairHandler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let remote = conn.remote_id();
-        serve(&conn, |req: PairRequest| self.handle(remote, req)).await
+        // Anyone on the network can reach this before pairing: a pair request is a token,
+        // a name and an address, so a few KB is plenty, and it must arrive promptly.
+        serve(&conn, MAX_PAIR_REQUEST, Some(Duration::from_secs(20)), |req: PairRequest| self.handle(remote, req)).await
     }
 }

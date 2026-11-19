@@ -180,6 +180,15 @@ impl Store {
                 params![node_id, addr],
             )?;
         }
+        // Pull from the start again. The device may be a reinstall that kept its key (the
+        // keychain outlives the app) but not its database, so its changelog restarted at 1
+        // and an old cursor would skip everything it has. Re-pulling is harmless: records
+        // that don't win last-writer-wins are ignored.
+        db.execute(
+            "INSERT INTO peer_state(node_id, cursor, poked_seq) VALUES(?1, 0, 0)
+             ON CONFLICT(node_id) DO UPDATE SET cursor=0, poked_seq=0",
+            [node_id],
+        )?;
         db.execute(
             "INSERT INTO peers(node_id, name, added_at, updated_at, device_id, deleted) VALUES(?1,?2,?3,?3,?4,0)
              ON CONFLICT(node_id) DO UPDATE SET name=?2, updated_at=?3, device_id=?4, deleted=0",
@@ -297,7 +306,7 @@ impl Store {
     }
 
     pub fn mark_downloaded(&self, id: &str) -> anyhow::Result<()> {
-        self.db().execute("UPDATE books SET local=1 WHERE id=?1", [id])?;
+        self.db().execute("UPDATE books SET local=1, evicted=0 WHERE id=?1", [id])?;
         Ok(())
     }
 
@@ -305,7 +314,7 @@ impl Store {
     pub fn missing_files(&self) -> anyhow::Result<Vec<String>> {
         let db = self.db();
         let mut stmt = db.prepare(
-            "SELECT id FROM books WHERE deleted=0 AND local=0 AND scope='synced' AND updated_at > 0
+            "SELECT id FROM books WHERE deleted=0 AND local=0 AND evicted=0 AND scope='synced' AND updated_at > 0
              ORDER BY MAX(last_opened, added_at) DESC",
         )?;
         let rows = stmt.query_map([], |r| r.get(0))?;

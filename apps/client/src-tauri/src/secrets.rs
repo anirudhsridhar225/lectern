@@ -106,10 +106,19 @@ impl SecretStore for OsSecrets {
                 }
                 Ok(Some(old))
             }
-            Err(e) if platform::DB_FALLBACK => {
-                eprintln!("keychain read failed, using the app database: {e}");
-                db_get(db, s)
-            }
+            Err(e) if platform::DB_FALLBACK => match meta_get(db, s.meta_key())? {
+                Some(v) if !v.is_empty() => {
+                    eprintln!("keychain read failed, using the app database: {e}");
+                    Ok(Some(v))
+                }
+                // An empty row means the value was moved into the keychain: it exists, we
+                // just can't read it now (denied prompt, locked keychain). Saying "none"
+                // would make the caller mint a new identity and drop every pairing.
+                Some(_) => Err(e),
+                // Never stored anywhere: a first run, so creating it (in the database,
+                // via `set`'s fallback) is fine.
+                None => Ok(None),
+            },
             Err(e) => Err(e),
         }
     }

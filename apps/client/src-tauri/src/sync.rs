@@ -137,6 +137,11 @@ pub(crate) fn apply(db: &Connection, books_dir: &std::path::Path, r: &Record) ->
     if r.kind != KIND_PEER && crate::scope::disabled_kinds(db)?.contains(&r.kind) {
         return Ok(false);
     }
+    // Book ids name files in books/ (and are deleted on a tombstone). Only accept the
+    // sha256 ids this app creates, so a peer can't point a path outside that directory.
+    if matches!(r.kind.as_str(), KIND_BOOK | KIND_BOOK_PROGRESS) && !lectern_proto::p2p::valid_blob_id(&r.id) {
+        return Ok(false);
+    }
     if kept_local(db, r)? {
         return Ok(false);
     }
@@ -305,18 +310,45 @@ mod tests {
         assert_eq!(n, 0);
     }
 
+    /// Book ids are sha256 hex: they name files in books/.
+    const B1: &str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
+
+    #[test]
+    fn book_ids_that_are_not_content_hashes_are_refused() {
+        let (db, dir) = temp_db();
+        // A file the "peer" wants gone, outside books/.
+        let victim = dir.0.join("thesis.pdf");
+        std::fs::write(&victim, b"keep me").unwrap();
+        for id in [victim.with_extension("").to_string_lossy().into_owned(), "../thesis".into(), "b1".into()] {
+            let mut del = rec(KIND_BOOK, &id, i64::MAX, "evil", json!({"kind": "pdf"}));
+            del.deleted = true;
+            assert!(!apply(&db, &dir.0.join("books"), &del).unwrap(), "{id} accepted");
+            let prog = rec(KIND_BOOK_PROGRESS, &id, i64::MAX, "evil", json!({"progress": 1.0}));
+            assert!(!apply(&db, &dir.0, &prog).unwrap(), "{id} progress accepted");
+        }
+        assert!(victim.exists(), "a peer deleted a file outside books/");
+        let n: i64 = db.query_row("SELECT COUNT(*) FROM books", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+
     #[test]
     fn progress_before_book_survives_the_book_record() {
         let (db, dir) = temp_db();
         let progress =
-            rec(KIND_BOOK_PROGRESS, "b1", 5, "d", json!({"progress": 0.5, "location": "loc", "last_opened": 7}));
+            rec(KIND_BOOK_PROGRESS, B1, 5, "d", json!({"progress": 0.5, "location": "loc", "last_opened": 7}));
         assert!(apply(&db, &dir.0, &progress).unwrap());
-        let hidden: bool = db.query_row("SELECT deleted FROM books WHERE id='b1'", [], |r| r.get(0)).unwrap();
+        let hidden: bool = db
+            .query_row(
+                "SELECT deleted FROM books WHERE id='b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert!(hidden, "stub stays hidden until the book arrives");
-        let book = rec(KIND_BOOK, "b1", 3, "d", json!({"kind": "epub", "title": "T", "size": 42, "added_at": 1}));
+        let book = rec(KIND_BOOK, B1, 3, "d", json!({"kind": "epub", "title": "T", "size": 42, "added_at": 1}));
         assert!(apply(&db, &dir.0, &book).unwrap());
         let row: (String, String, i64, bool, f64, String) = db
-            .query_row("SELECT kind, title, size, deleted, progress, location FROM books WHERE id='b1'", [], |r| {
+            .query_row("SELECT kind, title, size, deleted, progress, location FROM books WHERE id='b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1'", [], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .unwrap();

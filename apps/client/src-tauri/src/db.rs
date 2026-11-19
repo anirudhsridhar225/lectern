@@ -120,6 +120,11 @@ fn migrate_p2p(conn: &Connection) -> rusqlite::Result<()> {
             r.get(0)
         })?;
     conn.execute_batch(P2P_SCHEMA)?;
+    // "Remove download": this device dropped the file on purpose, so automatic sync
+    // downloads skip it until it is opened again. Local only, never synced.
+    if !has_column(conn, "books", "evicted")? {
+        conn.execute_batch("ALTER TABLE books ADD COLUMN evicted INTEGER NOT NULL DEFAULT 0")?;
+    }
     // Phase 3: how the last sync reached each peer ('lan' | 'direct' | 'relay').
     if !has_column(conn, "peer_state", "path")? {
         conn.execute_batch("ALTER TABLE peer_state ADD COLUMN path TEXT NOT NULL DEFAULT ''")?;

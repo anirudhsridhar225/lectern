@@ -120,7 +120,7 @@ pub async fn import_book(app: AppHandle, state: State<'_, AppState>, path: Strin
     db.execute(
         "INSERT INTO books(id, kind, title, file_name, size, added_at, updated_at, device_id, deleted, dirty, local, uploaded, scope)
          VALUES(?1,?2,?3,?4,?5,?6,?6,?7,0,1,1,0,?8)
-         ON CONFLICT(id) DO UPDATE SET local=1,
+         ON CONFLICT(id) DO UPDATE SET local=1, evicted=0,
             deleted=0,
             dirty=CASE WHEN deleted=1 THEN 1 ELSE dirty END,
             updated_at=CASE WHEN deleted=1 THEN ?6 ELSE updated_at END,
@@ -182,7 +182,8 @@ async fn remove_download_inner(state: &AppState, id: &str) -> anyhow::Result<()>
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    state.db().execute("UPDATE books SET local=0 WHERE id=?1", [id])?;
+    // `evicted` keeps sync's automatic downloads from fetching it straight back.
+    state.db().execute("UPDATE books SET local=0, evicted=1 WHERE id=?1", [id])?;
     Ok(())
 }
 
@@ -215,6 +216,9 @@ pub fn update_book_progress(state: State<'_, AppState>, id: String, progress: f6
 
 #[tauri::command]
 pub fn delete_book(state: State<'_, AppState>, id: String) -> Result<()> {
+    if !lectern_proto::p2p::valid_blob_id(&id) {
+        return Err(anyhow::anyhow!("invalid book id").into());
+    }
     let db = state.db();
     let kind: String = db.query_row("SELECT kind FROM books WHERE id=?1", [&id], |r| r.get(0))?;
     db.execute(
@@ -231,7 +235,11 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            if let Some(v) = b
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
                 out.push(v);
                 i += 3;
                 continue;

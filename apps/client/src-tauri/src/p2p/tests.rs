@@ -149,11 +149,16 @@ async fn three_devices(mode: &Mode) {
 
     // Reading progress (books metadata + progress).
     a.sql(
-        "INSERT INTO books(id, kind, title, added_at, updated_at, device_id) VALUES('b1','epub','Book',1,30,'a');
-         UPDATE books SET progress=0.5, location='loc', p_updated_at=31, p_device_id='a' WHERE id='b1';",
+        "INSERT INTO books(id, kind, title, added_at, updated_at, device_id) VALUES('b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1','epub','Book',1,30,'a');
+         UPDATE books SET progress=0.5, location='loc', p_updated_at=31, p_device_id='a' WHERE id='b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1';",
     );
     settle(&[&a, &b, &c]).await;
-    assert_eq!(c.one::<f64>("SELECT progress FROM books WHERE id='b1'"), Some(0.5));
+    assert_eq!(
+        c.one::<f64>(
+            "SELECT progress FROM books WHERE id='b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1'"
+        ),
+        Some(0.5)
+    );
 
     // Delete.
     a.sql("UPDATE feeds SET deleted=1, updated_at=40 WHERE id='f1'");
@@ -189,21 +194,50 @@ async fn three_devices(mode: &Mode) {
     // --- Selective sync: categories ----------------------------------------
     // C turns off reading progress: it neither receives nor sends it.
     scope::set_kind_enabled(&c.db.lock().unwrap(), KIND_BOOK_PROGRESS, false).unwrap();
-    a.sql("UPDATE books SET progress=0.9, p_updated_at=80, p_device_id='a' WHERE id='b1'");
+    a.sql("UPDATE books SET progress=0.9, p_updated_at=80, p_device_id='a' WHERE id='b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1'");
     c.sql(
-        "INSERT INTO books(id, kind, title, added_at, updated_at, device_id) VALUES('b2','pdf','C book',1,81,'c');
-           UPDATE books SET progress=0.2, p_updated_at=82, p_device_id='c' WHERE id='b2';",
+        "INSERT INTO books(id, kind, title, added_at, updated_at, device_id) VALUES('b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2','pdf','C book',1,81,'c');
+           UPDATE books SET progress=0.2, p_updated_at=82, p_device_id='c' WHERE id='b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2';",
     );
     settle(&[&a, &b, &c]).await;
-    assert_eq!(c.one::<f64>("SELECT progress FROM books WHERE id='b1'"), Some(0.5), "C didn't accept progress");
-    assert_eq!(a.one::<String>("SELECT title FROM books WHERE id='b2'").as_deref(), Some("C book"), "books still sync");
-    assert_eq!(a.one::<f64>("SELECT progress FROM books WHERE id='b2'"), Some(0.0), "C didn't send progress");
+    assert_eq!(
+        c.one::<f64>(
+            "SELECT progress FROM books WHERE id='b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1'"
+        ),
+        Some(0.5),
+        "C didn't accept progress"
+    );
+    assert_eq!(
+        a.one::<String>(
+            "SELECT title FROM books WHERE id='b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2'"
+        )
+        .as_deref(),
+        Some("C book"),
+        "books still sync"
+    );
+    assert_eq!(
+        a.one::<f64>(
+            "SELECT progress FROM books WHERE id='b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2'"
+        ),
+        Some(0.0),
+        "C didn't send progress"
+    );
 
     // Turning it back on catches up both ways.
     scope::set_kind_enabled(&c.db.lock().unwrap(), KIND_BOOK_PROGRESS, true).unwrap();
     settle(&[&a, &b, &c]).await;
-    assert_eq!(c.one::<f64>("SELECT progress FROM books WHERE id='b1'"), Some(0.9));
-    assert_eq!(a.one::<f64>("SELECT progress FROM books WHERE id='b2'"), Some(0.2));
+    assert_eq!(
+        c.one::<f64>(
+            "SELECT progress FROM books WHERE id='b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1'"
+        ),
+        Some(0.9)
+    );
+    assert_eq!(
+        a.one::<f64>(
+            "SELECT progress FROM books WHERE id='b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2'"
+        ),
+        Some(0.2)
+    );
 
     // --- Revocation ----------------------------------------------------------
     let c_id = c.node.id();
