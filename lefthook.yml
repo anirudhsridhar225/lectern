@@ -14,6 +14,9 @@ pre-commit:
     - name: svelte-check
       glob: ["apps/client/**/*.{svelte,ts,js}", "apps/client/package.json", "apps/client/tsconfig.json"]
       run: pnpm -C apps/client check
+    - name: svelte-check (site)
+      glob: ["apps/site/**/*.{svelte,ts,js}", "apps/site/package.json", "apps/site/tsconfig.json"]
+      run: pnpm -C apps/site check
 
 post-commit:
   jobs:

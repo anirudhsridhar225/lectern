@@ -82,6 +82,8 @@ stage "rustfmt"         scripts/cargo-all.sh fmt --all --check
 stage "clippy"          scripts/cargo-all.sh clippy --workspace --all-targets --locked -- -D warnings
 stage "svelte-check"    pnpm -C apps/client check
 stage "frontend build"  pnpm -C apps/client build
+stage "site check"      pnpm -C apps/site check
+stage "site build"      pnpm -C apps/site build
 stage "dev stack"       ensure_stack
 stage "rust tests"      scripts/cargo-all.sh test --workspace --locked
 if ((quick == 0)); then stage "browser e2e" e2e; fi

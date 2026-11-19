@@ -1,6 +1,7 @@
 target/
 node_modules/
 apps/client/dist/
+apps/site/dist/
 apps/client/src-tauri/gen/schemas/
 .vite/
 *.db

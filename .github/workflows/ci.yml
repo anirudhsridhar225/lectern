@@ -73,6 +73,12 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm -C apps/client build
 
+      - name: Landing page (check + build)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          pnpm -C apps/site check
+          pnpm -C apps/site build
+
       - name: clippy
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: scripts/cargo-all.sh clippy --workspace --all-targets --locked -- -D warnings

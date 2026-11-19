@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Lectern app icon: an open book on a lectern, with broadcast/RSS arcs rising from it. -->
+  <rect x="0" y="0" width="1024" height="1024" rx="224" ry="224" fill="#fbf3e4"/>
+  <g fill="none" stroke="#c2410c" stroke-linecap="round" stroke-linejoin="round">
+    <!-- RSS-style arcs radiating from the book's spine -->
+    <path d="M 392 392 A 170 170 0 0 1 632 392" stroke-width="64"/>
+    <path d="M 296 300 A 300 300 0 0 1 728 300" stroke-width="64"/>
+  </g>
+  <!-- dot at the spine (RSS origin) -->
+  <circle cx="512" cy="478" r="44" fill="#c2410c"/>
+  <!-- open book: two pages meeting at a center spine -->
+  <path d="M 512 600
+           C 430 556 320 540 200 552
+           L 200 792
+           C 320 780 430 796 512 840
+           C 594 796 704 780 824 792
+           L 824 552
+           C 704 540 594 556 512 600 Z"
+        fill="#c2410c"/>
+  <!-- spine gutter -->
+  <path d="M 512 616 L 512 820" stroke="#fbf3e4" stroke-width="20" stroke-linecap="round"/>
+</svg>

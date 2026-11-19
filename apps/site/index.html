@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lectern: feeds, books and PDFs, kept on your devices</title>
+    <meta
+      name="description"
+      content="Lectern is a local-first reader for RSS feeds, EPUBs and PDFs on desktop, Android and iOS. Everything stays on your device and syncs over your own Wi-Fi when you tap Sync. No account, no server, no cloud."
+    />
+    <meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <script>
+      // Apply the stored colour mode and accent before first paint (see src/lib/prefs.svelte.ts).
+      try {
+        var m = localStorage.getItem("lectern-site-mode");
+        var a = localStorage.getItem("lectern-site-accent");
+        if (m === "light" || m === "dark") document.documentElement.dataset.theme = m;
+        if (a) document.documentElement.dataset.accent = a;
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
