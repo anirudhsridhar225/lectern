@@ -133,12 +133,20 @@ pub async fn p2p_pair(app: AppHandle, ticket: String) -> Result<String> {
 }
 
 #[tauri::command]
-pub async fn p2p_sync_now(state: State<'_, AppState>) -> Result<Option<SyncReport>> {
-    let node = state.p2p.lock().await.clone();
-    match node {
-        Some(node) => Ok(Some(node.sync_now().await?)),
-        None => Ok(None),
+pub async fn p2p_sync_now(app: AppHandle) -> Result<Option<SyncReport>> {
+    let paired = {
+        let state = app.state::<AppState>();
+        let db = state.db();
+        db.query_row("SELECT EXISTS(SELECT 1 FROM peers WHERE deleted=0)", [], |r| r.get::<_, bool>(0))?
+    };
+    if !paired {
+        return Ok(None);
     }
+    // Start the node if it isn't running (it can fail at launch, e.g. a denied keychain
+    // prompt). Its error goes to the user instead of a "Synced" that synced nothing, and
+    // every tap retries.
+    let node = ensure_node(&app).await?;
+    Ok(Some(node.sync_now().await?))
 }
 
 #[tauri::command]
