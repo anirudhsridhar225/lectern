@@ -26,6 +26,11 @@ Repository layout:
   Without these, `cargo check -p lectern` on the host fails in the build
   scripts of `webkit2gtk-sys` / `javascriptcore-rs-sys`. That is expected on a
   machine without them; the Android target still builds.
+- **Desktop (macOS):** the Xcode Command Line Tools (`xcode-select --install`) are enough;
+  full Xcode is only needed for iOS. If Xcode is installed but its license was never
+  accepted, every compiler call fails with "You have not agreed to the Xcode license
+  agreements". Either accept it (`sudo xcodebuild -license accept`) or build with
+  `DEVELOPER_DIR=/Library/Developer/CommandLineTools`.
 - **Android:** JDK 17, Android SDK (platform-tools, `platforms;android-37.0`,
   `build-tools;37.0.0`), NDK `27.2.12479018`, and the Rust targets:
 
@@ -60,6 +65,35 @@ pnpm install
 pnpm tauri dev       # Vite dev server on :1420 plus the native window, with hot reload
 pnpm tauri build     # release bundles in target/release/bundle/ (deb, rpm, AppImage)
 ```
+
+### macOS
+
+```sh
+cd apps/client
+pnpm tauri build --bundles app,dmg
+#   -> target/release/bundle/macos/Lectern.app
+#   -> target/release/bundle/dmg/Lectern_<version>_aarch64.dmg
+open ../../target/release/bundle/macos/Lectern.app
+```
+
+This builds for the Mac you are on (Apple Silicon: `aarch64`). For a universal app run
+`rustup target add x86_64-apple-darwin` once and pass `--target universal-apple-darwin`;
+the bundles then land in `target/universal-apple-darwin/release/bundle/`.
+
+**Signing:** `bundle.macOS.signingIdentity` is `"-"` (ad-hoc), so the app runs on the Mac
+that built it without an Apple Developer account. A copy sent to another Mac is
+quarantined by Gatekeeper: the recipient has to right-click → Open, or run
+`xattr -dr com.apple.quarantine Lectern.app`. To distribute it properly, set
+`APPLE_SIGNING_IDENTITY` to a Developer ID Application certificate and the notarization
+variables (`APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`); they override the config.
+
+**Keychain:** the device's sync key lives in the login keychain. An ad-hoc signature
+changes with every build, so after a rebuild macOS asks once for permission to read the
+existing item.
+
+**Local network:** `src-tauri/Info.plist` is merged into the app's `Info.plist` and adds
+the local-network usage string and the Bonjour service. macOS asks on first pairing or
+sync; if it was denied, re-enable it in System Settings → Privacy & Security → Local Network.
 
 The Cargo workspace root is the repository root, so build output goes to
 `./target`, not to `apps/client/src-tauri/target`.
