@@ -322,6 +322,7 @@ impl CodePairing {
         self.emit(PairEvent::Done { session, name, error: result.as_ref().err().map(|e| format!("{e:#}")) });
         if result.is_ok() {
             self.pulls.push(remote.to_string());
+            self.pulls.announce();
         }
         result
     }

@@ -251,6 +251,67 @@ async fn three_devices(mode: &Mode) {
     }
 }
 
+/// Wait for `cond` without syncing from this side (an announce is a poke, so the other
+/// device pulls on its own).
+async fn eventually(what: &str, cond: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting: {what}");
+}
+
+/// Issue #44: A, B and C are paired; A revokes C. A far-future trust record for C on B
+/// doesn't undo it, the revocation reaches B without B syncing, and pairing C again
+/// brings it back everywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_revocation_sticks_and_a_re_pair_clears_it() {
+    let mode = Mode::Lan;
+    let (a, b, c) = (Device::new("A", &mode).await, Device::new("B", &mode).await, Device::new("C", &mode).await);
+    a.pair_with(&b).await;
+    b.pair_with(&c).await;
+    settle(&[&a, &b, &c]).await;
+    let c_id = c.node.id();
+    assert!(a.store.is_peer(&c_id).unwrap());
+
+    // C never receives the record about itself.
+    assert_eq!(c.one::<i64>(&format!("SELECT COUNT(*) FROM peers WHERE node_id='{c_id}'")), Some(0));
+
+    // C (a modified client) tries to plant a far-future trust record about itself on B.
+    // B drops it: a device doesn't vouch for itself.
+    c.sql(&format!(
+        "INSERT INTO peers(node_id, name, updated_at, device_id) VALUES('{c_id}', 'C', 9000000000000000, 'zzz')"
+    ));
+    b.node.sync_peer(&c_id).await.unwrap();
+    assert_ne!(b.one::<i64>(&format!("SELECT updated_at FROM peers WHERE node_id='{c_id}'")), Some(9000000000000000));
+    // The same record relayed by a trusted device (C's collaborator, or a fast clock)
+    // still can't undo the revocation below.
+    b.sql(&format!("UPDATE peers SET updated_at=9000000000000000, device_id='zzz' WHERE node_id='{c_id}'"));
+
+    // A revokes C and announces it: B pulls on its own.
+    a.store.revoke_peer(&c_id).unwrap();
+    a.node.announce();
+    eventually("B hears of the revocation", || !b.store.is_peer(&c_id).unwrap()).await;
+    settle(&[&a, &b]).await;
+    assert!(!a.store.is_peer(&c_id).unwrap(), "the planted record did not undo the revocation");
+    assert!(!b.store.is_peer(&c_id).unwrap());
+    assert!(c.node.sync_peer(&b.node.id()).await.is_err(), "B refuses C");
+    assert!(c.node.sync_peer(&a.node.id()).await.is_err(), "A refuses C");
+
+    // Pairing C again on A clears the revocation on B too, without B syncing.
+    a.pair_with(&c).await;
+    eventually("B trusts C again", || b.store.is_peer(&c_id).unwrap()).await;
+    c.sync().await;
+    settle(&[&a, &b, &c]).await;
+    assert!(a.store.is_peer(&c_id).unwrap() && b.store.is_peer(&c_id).unwrap());
+
+    for d in [&a, &b, &c] {
+        d.node.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lan_tickets_are_single_use_and_strangers_are_refused() {
     let a = Device::new("A", &Mode::Lan).await;

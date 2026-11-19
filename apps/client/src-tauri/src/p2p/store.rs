@@ -12,7 +12,7 @@ use crate::{
     db::{meta_get, meta_set, now_ms},
     scope,
     secrets::{Secret, SecretStore},
-    sync::{apply, query_records, shareable},
+    sync::{apply, nonces, nonces_json, query_records, revocation_nonce, shareable},
 };
 
 /// Most records one pull returns, whatever the requester asks for.
@@ -94,7 +94,10 @@ impl Store {
 
     /// Records changed here after `since`, limited to kinds both sides sync and to items
     /// that may leave this device. Skipped entries still advance the cursor.
-    pub fn serve_pull(&self, since: i64, kinds: &[String], limit: u32) -> anyhow::Result<Page> {
+    ///
+    /// `requester` never gets the `peer` record about itself: if it was just revoked, that
+    /// record carries the revocation nonce, which would let it forge a re-pair.
+    pub fn serve_pull(&self, requester: &str, since: i64, kinds: &[String], limit: u32) -> anyhow::Result<Page> {
         let db = self.db();
         let mine = scope::enabled_kinds(&db)?;
         let wanted = |k: &str| mine.iter().any(|m| m == k) && kinds.iter().any(|w| w == k);
@@ -107,7 +110,7 @@ impl Store {
         };
         let mut records = vec![];
         for (_, kind, id) in &entries {
-            if wanted(kind) {
+            if wanted(kind) && !(kind == KIND_PEER && id == requester) {
                 let filter = format!("{}=?1 AND {}", id_column(kind), shareable(kind));
                 records.extend(query_records(&db, kind, &filter, [id])?);
             }
@@ -116,12 +119,18 @@ impl Store {
     }
 
     /// Apply one pulled page and store the new cursor, atomically. Returns how many
-    /// records changed local state.
+    /// records changed local state. Fails if `peer` was revoked while the page was on its
+    /// way. A peer's records about itself are dropped: a device doesn't vouch for itself.
     pub fn apply_page(&self, peer: &str, page: &Page) -> anyhow::Result<usize> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        let trusted = tx
+            .query_row("SELECT 1 FROM peers WHERE node_id=?1 AND deleted=0", [peer], |_| Ok(()))
+            .optional()?
+            .is_some();
+        anyhow::ensure!(trusted, "not a paired device");
         let mut changed = 0;
-        for r in &page.records {
+        for r in page.records.iter().filter(|r| !(r.kind == KIND_PEER && r.id == peer)) {
             if apply(&tx, &self.books_dir, r)? {
                 changed += 1;
             }
@@ -171,6 +180,10 @@ impl Store {
     /// Trust `node_id`, with the address it was reached at (`EndpointAddr` JSON). The
     /// address goes in first, under the same lock: the peer record ships it as a dialing
     /// hint, and a pull that saw the record without it would never get it later.
+    ///
+    /// Pairing again with a revoked device clears its revocations on every device: every
+    /// revocation nonce this device knows goes into `cleared` (see `sync::peer_merge`). A
+    /// revocation this device hasn't heard of yet still wins when it arrives.
     pub fn add_peer_at(&self, node_id: &str, name: &str, addr: Option<&str>) -> anyhow::Result<()> {
         let now = now_ms();
         let db = self.db();
@@ -191,19 +204,33 @@ impl Store {
         )?;
         db.execute(
             "INSERT INTO peers(node_id, name, added_at, updated_at, device_id, deleted) VALUES(?1,?2,?3,?3,?4,0)
-             ON CONFLICT(node_id) DO UPDATE SET name=?2, updated_at=?3, device_id=?4, deleted=0",
+             ON CONFLICT(node_id) DO UPDATE SET name=?2, updated_at=?3, device_id=?4, deleted=0,
+                 cleared=(SELECT json_group_array(value) FROM
+                          (SELECT value FROM json_each(revoked) UNION SELECT value FROM json_each(cleared)
+                           ORDER BY value))",
             params![node_id, name, now, self.device_id],
         )?;
         Ok(())
     }
 
-    /// Revoke a device everywhere: a synced tombstone. Its connections are refused from now on.
+    /// Revoke a device everywhere: a synced tombstone. Its connections are refused from now
+    /// on, and no synced record can undo it, only pairing again (see `sync::peer_merge`).
+    /// Already revoked: a no-op.
     pub fn revoke_peer(&self, node_id: &str) -> anyhow::Result<()> {
-        let n = self.db().execute(
-            "UPDATE peers SET deleted=1, updated_at=?2, device_id=?3 WHERE node_id=?1",
-            params![node_id, now_ms(), self.device_id],
-        )?;
-        anyhow::ensure!(n == 1, "unknown device {node_id}");
+        let db = self.db();
+        let row: Option<(bool, String)> = db
+            .query_row("SELECT deleted, revoked FROM peers WHERE node_id=?1", [node_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((deleted, revoked)) = row else { anyhow::bail!("unknown device {node_id}") };
+        if !deleted {
+            let now = now_ms();
+            let mut revoked = nonces(&revoked);
+            revoked.insert(revocation_nonce(now, &self.device_id));
+            db.execute(
+                "UPDATE peers SET deleted=1, updated_at=?2, device_id=?3, revoked=?4 WHERE node_id=?1",
+                params![node_id, now, self.device_id, nonces_json(&revoked)],
+            )?;
+        }
         Ok(())
     }
 

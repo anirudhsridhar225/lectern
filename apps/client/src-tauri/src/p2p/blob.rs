@@ -263,8 +263,11 @@ impl fmt::Debug for BlobHandler {
 
 impl BlobHandler {
     async fn serve(&self, conn: &Connection) -> anyhow::Result<()> {
+        let remote = conn.remote_id().to_string();
         while let Ok((mut send, mut recv)) = conn.accept_bi().await {
             let req: BlobRequest = serde_json::from_slice(&recv.read_to_end(4096).await?)?;
+            // Per request: the remote may be revoked while this connection is open.
+            anyhow::ensure!(self.store.is_peer(&remote)?, "not a paired device");
             let file = if valid_blob_id(&req.id) { self.store.shared_file(&req.id)? } else { None };
             let Some(path) = file else {
                 write_header(&mut send, &BlobHeader::NotFound).await?;
