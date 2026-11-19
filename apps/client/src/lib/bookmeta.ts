@@ -53,6 +53,27 @@ export function getEpubjs(): Promise<(input: ArrayBuffer, opts?: object) => any>
   return epubPromise;
 }
 
+/**
+ * Some EPUBs list a spine entry whose id isn't in the manifest (converters like to add a
+ * `cover` that was never written). epub.js gives such a section no URL and then throws
+ * deep inside a promise when asked to show it, so the book never opens. Mark those
+ * sections non-linear: first(), next(), prev() and location generation all skip them.
+ * Returns how many readable sections are left.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function skipBrokenSpineItems(epub: any): number {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const items: any[] = epub?.spine?.spineItems ?? [];
+  for (const s of items) if (!s.href || !s.url) s.linear = false;
+  // An empty table-of-contents page in the reading order would be a blank first page.
+  if (epub?.navigation?.toc?.length === 0) {
+    for (const s of items) if ((s.properties ?? []).includes("nav")) s.linear = false;
+  }
+  // Never hide everything: a book with only "broken" sections should still try to open.
+  if (!items.some((s) => s.linear)) for (const s of items) if (s.href && s.url) s.linear = true;
+  return items.filter((s) => s.linear).length;
+}
+
 /** Exact ArrayBuffer for a Uint8Array view (copying only when it is a sub-view). */
 export function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
   if (u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength && u8.buffer instanceof ArrayBuffer) {
@@ -165,6 +186,9 @@ export async function extractEpubMeta(bytes: Uint8Array): Promise<ExtractedMeta>
       console.warn("EPUB cover extraction failed", e);
     }
   } finally {
+    // epub.js is still unpacking when the metadata arrives; destroying it mid-way throws
+    // inside its own promise chain. Let that settle first.
+    try { await book.loaded.navigation; } catch { /* ignore */ }
     try { book.destroy(); } catch { /* ignore */ }
   }
   return { title, author, cover };

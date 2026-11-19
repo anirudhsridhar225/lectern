@@ -3,7 +3,7 @@
   import { onMount, untrack } from "svelte";
   import { api, type Book } from "../../lib/api";
   import { nav } from "../../lib/nav.svelte";
-  import { getEpubjs, toArrayBuffer } from "../../lib/bookmeta";
+  import { getEpubjs, skipBrokenSpineItems, toArrayBuffer } from "../../lib/bookmeta";
   import IconButton from "../common/IconButton.svelte";
   import Icon from "../common/Icon.svelte";
   import { displayTitle } from "../library/util";
@@ -370,6 +370,7 @@
         await epub.ready;
         if (destroyed) return;
         const navigation = await epub.loaded.navigation;
+        skipBrokenSpineItems(epub);
         toc = mapToc(navigation?.toc ?? []);
         tocSpine = flattenToc(toc).map((item) => {
           const href = (tocHref.get(item.id) || "").split("#")[0];
@@ -377,7 +378,15 @@
           try { index = epub.spine.get(href)?.index ?? -1; } catch { /* ignore */ }
           return { item, index };
         });
-        await createRendition(book.location || undefined);
+        // epub.js can fail inside a promise it never rejects (a malformed book), which
+        // used to leave "Opening…" spinning forever. Give up with a message instead.
+        let giveUp: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          createRendition(book.location || undefined),
+          new Promise((_, reject) => {
+            giveUp = setTimeout(() => reject(new Error("This book didn't open. Its file may be damaged or in a layout Lectern can't read.")), 45000);
+          }),
+        ]).finally(() => clearTimeout(giveUp));
         if (destroyed) return;
         ready = true;
         showChrome();
@@ -553,6 +562,11 @@
 </div>
 
 <style>
+  /* The book's own document has no color-scheme (so: light). When that differs from the
+     frame's, browsers paint the frame on an opaque white canvas, which in the dark theme
+     put light text on a white page. Keep the frame light so it stays transparent and the
+     page color comes from .epub. */
+  .epub :global(iframe) { color-scheme: light; }
   .epub {
     position: absolute; inset: 0; background: var(--bg); color: var(--fg); overflow: hidden;
     transition: background-color .3s var(--ease);

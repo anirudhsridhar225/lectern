@@ -86,14 +86,24 @@ fn file_name_of(path: &str) -> String {
     }
 }
 
+/// What the file picker (or a drop) handed us, as something the fs plugin can read:
+/// - desktop: a plain path (a one-letter "scheme" is a Windows drive, `C:\…`)
+/// - iOS: a `file://` URL, percent-encoded, to a copy in the app's inbox
+/// - Android: a `content://` URI, which only the fs plugin can open
+fn picked_file(path: &str) -> tauri_plugin_fs::FilePath {
+    use tauri_plugin_fs::FilePath;
+    match url::Url::parse(path) {
+        Ok(u) if u.scheme() == "file" => {
+            u.to_file_path().map(FilePath::Path).unwrap_or_else(|_| FilePath::Path(PathBuf::from(path)))
+        }
+        Ok(u) if u.scheme().len() > 1 => FilePath::Url(u),
+        _ => FilePath::Path(PathBuf::from(path)),
+    }
+}
+
 #[tauri::command]
 pub async fn import_book(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<Book> {
-    let fp = url::Url::parse(&path)
-        .ok()
-        .filter(|u| u.scheme() != "file" && u.scheme().len() > 1)
-        .map(tauri_plugin_fs::FilePath::Url)
-        .unwrap_or_else(|| tauri_plugin_fs::FilePath::Path(PathBuf::from(&path)));
-    let bytes = app.fs().read(fp)?;
+    let bytes = app.fs().read(picked_file(&path)).map_err(|e| anyhow::anyhow!("Couldn't read the file ({e})"))?;
     let kind = detect_kind(&bytes).ok_or_else(|| anyhow::anyhow!("Not a PDF or EPUB file"))?;
     let id = hex::encode(Sha256::digest(&bytes));
     let dest = book_path(&state.books_dir, &id, kind);
@@ -231,4 +241,34 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri_plugin_fs::FilePath;
+
+    #[test]
+    fn picked_file_understands_what_each_platform_returns() {
+        // iOS: a percent-encoded file:// URL. It used to be read as a literal path, so
+        // every import on iPhone failed with "No such file or directory".
+        let ios =
+            "file:///private/var/mobile/Containers/Data/Application/X/tmp/app.lectern.reader-Inbox/My%20Book.epub";
+        match picked_file(ios) {
+            FilePath::Path(p) => assert_eq!(
+                p,
+                PathBuf::from(
+                    "/private/var/mobile/Containers/Data/Application/X/tmp/app.lectern.reader-Inbox/My Book.epub"
+                )
+            ),
+            FilePath::Url(u) => panic!("file URL not turned into a path: {u}"),
+        }
+        // Desktop: a plain path, spaces and all.
+        assert!(
+            matches!(picked_file("/Users/sam/My Book.epub"), FilePath::Path(p) if p == std::path::Path::new("/Users/sam/My Book.epub"))
+        );
+        // Android: only the fs plugin can open a content:// URI.
+        assert!(matches!(picked_file("content://com.android.providers/document/msf%3A12"), FilePath::Url(_)));
+        assert_eq!(file_name_of(ios), "My Book.epub");
+    }
 }

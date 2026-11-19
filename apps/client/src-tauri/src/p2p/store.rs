@@ -319,5 +319,31 @@ fn default_device_name() -> String {
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(apple_device_name)
         .unwrap_or_else(|| "Lectern device".into())
+}
+
+/// The name from System Settings → General → About, e.g. "Sam's MacBook Air".
+#[cfg(target_os = "macos")]
+fn apple_device_name() -> Option<String> {
+    let out = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
+/// iOS hides the user's device name from apps (it needs an entitlement), so this is the
+/// hostname when it says something ("Sams-iPhone") and plain "iPhone" otherwise.
+#[cfg(target_os = "ios")]
+fn apple_device_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most `len` bytes into `buf`.
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) } == 0;
+    let host = std::ffi::CStr::from_bytes_until_nul(&buf).ok().and_then(|c| c.to_str().ok()).unwrap_or("");
+    let host = host.trim().trim_end_matches(".local");
+    Some(if ok && !host.is_empty() && host != "localhost" { host.to_string() } else { "iPhone".into() })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn apple_device_name() -> Option<String> {
+    None
 }

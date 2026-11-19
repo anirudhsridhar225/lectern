@@ -18,7 +18,8 @@ export function toast(
 ) {
   const id = nextId++;
   toasts.push({ id, kind, message, action: opts.action });
-  const timeout = opts.timeout ?? (kind === "error" ? 6000 : 3200);
+  // Errors stay long enough to read a couple of lines; the close button dismisses sooner.
+  const timeout = opts.timeout ?? (kind === "error" ? 12000 : 3200);
   setTimeout(() => dismissToast(id), timeout);
   return id;
 }
