@@ -109,6 +109,8 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<
 ///   Peers pull "everything after seq N" from it. That is also how changes relay
 ///   transitively (A→B→C).
 /// - `peers` (synced, kind `peer`) and `peer_state` (local: address, pull cursor, last seen).
+///   `peers.revoked` / `peers.cleared` make revocation one-way under sync (see
+///   `sync::peer_merge`).
 fn migrate_p2p(conn: &Connection) -> rusqlite::Result<()> {
     for table in ["feeds", "books"] {
         if !has_column(conn, table, "scope")? {
@@ -119,6 +121,21 @@ fn migrate_p2p(conn: &Connection) -> rusqlite::Result<()> {
         conn.query_row("SELECT COUNT(*) = 0 FROM sqlite_master WHERE type='table' AND name='changelog'", [], |r| {
             r.get(0)
         })?;
+    // Revocation nonces (see `sync::peer_merge`). One savepoint, so a crash can't leave the
+    // columns without the recreated trigger (P2P_SCHEMA, below) that watches them.
+    let has_peers: bool =
+        conn.query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='peers'", [], |r| r.get(0))?;
+    if has_peers && !has_column(conn, "peers", "revoked")? {
+        conn.execute_batch(&format!(
+            "SAVEPOINT peer_nonces;
+             ALTER TABLE peers ADD COLUMN revoked TEXT NOT NULL DEFAULT '[]';
+             ALTER TABLE peers ADD COLUMN cleared TEXT NOT NULL DEFAULT '[]';
+             UPDATE peers SET revoked = json_array({LEGACY_NONCE_SQL}) WHERE deleted=1;
+             DROP TRIGGER IF EXISTS cl_peers_upd;
+             {P2P_SCHEMA}
+             RELEASE peer_nonces;"
+        ))?;
+    }
     conn.execute_batch(P2P_SCHEMA)?;
     // "Remove download": this device dropped the file on purpose, so automatic sync
     // downloads skip it until it is opened again. Local only, never synced.
@@ -160,6 +177,11 @@ macro_rules! touch {
     };
 }
 
+/// The nonce given to a tombstone that has none: one revoked before nonces existed, or
+/// relayed by an older app version. Every device derives the same one from the same
+/// tombstone. Must match `sync::legacy_nonce`.
+const LEGACY_NONCE_SQL: &str = "'legacy:' || updated_at || ':' || device_id";
+
 const P2P_SCHEMA: &str = concat!(
     r#"
     CREATE TABLE IF NOT EXISTS changelog(
@@ -174,7 +196,11 @@ const P2P_SCHEMA: &str = concat!(
         added_at INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL,
         device_id TEXT NOT NULL,
-        deleted INTEGER NOT NULL DEFAULT 0
+        deleted INTEGER NOT NULL DEFAULT 0,
+        -- JSON arrays of revocation nonces: every revocation of this device, and the ones
+        -- pairing again cleared. deleted = some revocation isn't cleared.
+        revoked TEXT NOT NULL DEFAULT '[]',
+        cleared TEXT NOT NULL DEFAULT '[]'
     );
     CREATE TABLE IF NOT EXISTS peer_state(
         node_id TEXT PRIMARY KEY,
@@ -228,7 +254,8 @@ const P2P_SCHEMA: &str = concat!(
     touch!("peer", "NEW.node_id"),
     r#" END;
     CREATE TRIGGER IF NOT EXISTS cl_peers_upd AFTER UPDATE ON peers
-    WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.deleted IS NOT OLD.deleted BEGIN "#,
+    WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.deleted IS NOT OLD.deleted
+         OR NEW.revoked IS NOT OLD.revoked OR NEW.cleared IS NOT OLD.cleared BEGIN "#,
     touch!("peer", "NEW.node_id"),
     r#" END;
     "#

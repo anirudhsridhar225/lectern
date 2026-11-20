@@ -61,14 +61,23 @@ pub struct SyncReport {
     pub downloaded: usize,
 }
 
-/// Peers to pull from once, outside a user-started round: one that just paired with us,
-/// or one that poked us after its own round.
+/// Background work outside a user-started round, for handlers that don't hold the node.
 #[derive(Clone)]
-struct PullQueue(mpsc::UnboundedSender<String>);
+struct PullQueue {
+    /// Pull once from a peer: one that just paired with us, or poked us after its round.
+    pulls: mpsc::UnboundedSender<String>,
+    /// Poke every peer (`Node::announce`). Its own queue, so it never waits behind a pull
+    /// or the book downloads that follow one.
+    announces: mpsc::UnboundedSender<()>,
+}
 
 impl PullQueue {
     fn push(&self, node_id: String) {
-        let _ = self.0.send(node_id);
+        let _ = self.pulls.send(node_id);
+    }
+
+    fn announce(&self) {
+        let _ = self.announces.send(());
     }
 }
 
@@ -113,7 +122,8 @@ impl Node {
         let endpoint = builder.bind().await?;
         let invites: Invites = Default::default();
         let (pull_tx, pull_rx) = mpsc::unbounded_channel();
-        let pulls = PullQueue(pull_tx);
+        let (announce_tx, announce_rx) = mpsc::unbounded_channel();
+        let pulls = PullQueue { pulls: pull_tx, announces: announce_tx };
         let code = CodePairing::new(endpoint.id(), store.clone(), pulls.clone());
         if let Some(mdns) = mdns {
             code.watch(mdns);
@@ -136,6 +146,7 @@ impl Node {
             test_stop_after: std::sync::atomic::AtomicU64::new(u64::MAX),
         });
         node.serve_pulls(pull_rx);
+        node.serve_announces(announce_rx);
         Ok(node)
     }
 
@@ -162,6 +173,20 @@ impl Node {
                 }
                 report.downloaded = node.download_missing().await;
                 let _ = node.synced.send(report);
+            }
+        });
+    }
+
+    /// Work through `PullQueue` announces until the node is dropped.
+    fn serve_announces(self: &Arc<Self>, mut rx: mpsc::UnboundedReceiver<()>) {
+        let node = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while rx.recv().await.is_some() {
+                let Some(node) = node.upgrade() else { break };
+                if node.endpoint().is_closed() {
+                    break;
+                }
+                node.announce();
             }
         });
     }
@@ -225,6 +250,7 @@ impl Node {
         let id = addr.id.to_string();
         self.store.add_peer_at(&id, &name, Some(&serde_json::to_string(&addr)?))?;
         self.sync_peer(&id).await?;
+        self.announce();
         self.fetch_after_pairing();
         Ok(name)
     }
@@ -266,6 +292,7 @@ impl Node {
             .join(self.endpoint(), node_id, move |id| async move {
                 if let Some(node) = node.upgrade() {
                     let _ = node.sync_peer(&id).await;
+                    node.announce();
                     node.fetch_after_pairing();
                 }
             })
@@ -298,11 +325,15 @@ impl Node {
     }
 
     async fn sync_peer_inner(&self, node_id: &str, poke: bool) -> anyhow::Result<usize> {
+        // Checked here, not by callers: a round lists its peers up front, and a pull queued
+        // by a poke may run after that peer was revoked.
+        anyhow::ensure!(self.store.is_peer(node_id)?, "not a paired device");
         let conn = tokio::time::timeout(Duration::from_secs(20), self.connect_peer(node_id))
             .await
             .map_err(|_| anyhow::anyhow!("timed out connecting"))??;
         let mut changed = 0;
         loop {
+            anyhow::ensure!(self.store.is_peer(node_id)?, "not a paired device");
             let req = SyncRequest::Pull {
                 since: self.store.cursor(node_id)?,
                 kinds: self.store.enabled_kinds()?,
@@ -338,6 +369,10 @@ impl Node {
         let _guard = self.sync_lock.lock().await;
         let mut report = SyncReport::default();
         for peer in self.store.peers(&self.id())? {
+            // Revoked by a record pulled earlier in this round.
+            if !self.store.is_peer(&peer.node_id)? {
+                continue;
+            }
             match self.sync_peer(&peer.node_id).await {
                 Ok(n) => {
                     report.pulled += n;
@@ -347,6 +382,29 @@ impl Node {
             }
         }
         Ok(report)
+    }
+}
+
+impl Node {
+    /// Poke every paired device so it pulls from us now instead of at its next sync: after
+    /// a revocation, so it lands before the revoked device can reach anyone, and after
+    /// pairing, so a re-pair clears the revocation everywhere. Best effort and in the
+    /// background: devices that are offline hear at their next sync.
+    pub fn announce(self: &Arc<Self>) {
+        let Ok(peers) = self.store.peers(&self.id()) else { return };
+        for peer in peers {
+            let node = Arc::downgrade(self);
+            tokio::spawn(async move {
+                let Some(node) = node.upgrade() else { return };
+                let poke = async {
+                    let conn = node.connect_peer(&peer.node_id).await?;
+                    let _: SyncResponse = request(&conn, &SyncRequest::Poke).await?;
+                    conn.close(0u32.into(), b"done");
+                    anyhow::Ok(())
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(20), poke).await;
+            });
+        }
     }
 }
 
@@ -444,14 +502,18 @@ impl ProtocolHandler for SyncHandler {
             return Err(AcceptError::from(std::io::Error::other("not a paired device")));
         }
         let remote_id = remote.clone();
-        serve(&conn, MAX_MESSAGE, None, |req: SyncRequest| match req {
-            SyncRequest::Pull { since, kinds, limit } => {
-                let page = self.store.serve_pull(since, &kinds, limit)?;
-                Ok(SyncResponse::Records { records: page.records, cursor: page.cursor, more: page.more })
-            }
-            SyncRequest::Poke => {
-                self.pulls.push(remote_id.clone());
-                Ok(SyncResponse::Ack)
+        serve(&conn, MAX_MESSAGE, None, |req: SyncRequest| {
+            // Per request: the remote may be revoked while this connection is open.
+            anyhow::ensure!(self.store.is_peer(&remote_id)?, "not a paired device");
+            match req {
+                SyncRequest::Pull { since, kinds, limit } => {
+                    let page = self.store.serve_pull(&remote_id, since, &kinds, limit)?;
+                    Ok(SyncResponse::Records { records: page.records, cursor: page.cursor, more: page.more })
+                }
+                SyncRequest::Poke => {
+                    self.pulls.push(remote_id.clone());
+                    Ok(SyncResponse::Ack)
+                }
             }
         })
         .await
@@ -486,6 +548,7 @@ impl PairHandler {
         let addr = addr.as_ref().map(serde_json::to_string).transpose()?;
         self.store.add_peer_at(&id, req.name.trim(), addr.as_deref())?;
         self.pulls.push(id);
+        self.pulls.announce();
         Ok(PairResponse::Ok { name: self.store.device_name()? })
     }
 }

@@ -97,6 +97,16 @@ only as a "nearby device" discovery hint, never for moving files.
 - Connections from NodeIds outside `peers` are rejected at the ALPN handler.
 - Revoke = a synced `peer` record with `deleted=1`. Rotating the group secret is a
   follow-up.
+- **Changed 2026-11-20 (#44):** revocation is one-way under sync. Each revocation adds a
+  random nonce to the peer record's `revoked` set; pairing again copies every nonce the
+  device knows into `cleared`; both merge by union, and a device is revoked while some
+  revocation isn't cleared. Timestamps and arrival order don't decide it, so a
+  far-future record (or a fast clock) can't undo a revocation, and repeated
+  revoke/re-pair cycles converge. A device is never sent the record about itself and a
+  peer's records about itself are dropped, so the revoked device can't learn or forge a
+  nonce. Tombstones from before nonces get a deterministic `legacy:` nonce. Revoking and
+  pairing poke every peer so the change lands right away. Not covered: anything a
+  malicious device did while it was still trusted (e.g. pairing a second identity).
 
 - **Changed during phase 1 (2026-11-13):** the ticket carries a **one-time invite token**
   (10-minute expiry, single use, kept only in memory) instead of a long-lived group secret.

@@ -150,9 +150,12 @@ pub async fn p2p_sync_now(app: AppHandle) -> Result<Option<SyncReport>> {
 }
 
 #[tauri::command]
-pub async fn p2p_revoke(state: State<'_, AppState>, node_id: String) -> Result<()> {
-    // Other devices hear about it at their next sync.
-    store(&state).revoke_peer(&node_id)?;
+pub async fn p2p_revoke(app: AppHandle, node_id: String) -> Result<()> {
+    store(&app.state::<AppState>()).revoke_peer(&node_id)?;
+    // Tell the other devices now. If the node can't start, they hear at their next sync.
+    if let Ok(node) = ensure_node(&app).await {
+        node.announce();
+    }
     Ok(())
 }
 

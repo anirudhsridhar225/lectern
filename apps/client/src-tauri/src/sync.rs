@@ -19,7 +19,7 @@ fn select_sql(kind: &str, filter: &str) -> Option<String> {
         KIND_BOOK_PROGRESS => "b.id, b.progress, b.location, b.last_opened, b.p_updated_at, b.p_device_id FROM books b",
         KIND_PEER => {
             "p.node_id, p.name, p.added_at, p.updated_at, p.device_id, p.deleted,
-             COALESCE((SELECT addr FROM peer_state WHERE node_id=p.node_id), '') FROM peers p"
+             COALESCE((SELECT addr FROM peer_state WHERE node_id=p.node_id), ''), p.revoked, p.cleared FROM peers p"
         }
         _ => return None,
     };
@@ -83,8 +83,10 @@ fn row_to_record(kind: &str, r: &rusqlite::Row) -> rusqlite::Result<Record> {
             id: r.get(0)?,
             // `addr`: last known EndpointAddr (JSON), a dialing hint for devices that learn
             // about this peer second-hand and can't look it up (LAN-only, no mDNS).
+            // `revoked` / `cleared`: revocation nonces, see `peer_merge`.
             data: json!({"name": r.get::<_, String>(1)?, "added_at": r.get::<_, i64>(2)?,
-                         "addr": r.get::<_, String>(6)?}),
+                         "addr": r.get::<_, String>(6)?,
+                         "revoked": nonces(&r.get::<_, String>(7)?), "cleared": nonces(&r.get::<_, String>(8)?)}),
             updated_at: r.get(3)?,
             device_id: r.get(4)?,
             deleted: r.get(5)?,
@@ -235,23 +237,31 @@ pub(crate) fn apply(db: &Connection, books_dir: &std::path::Path, r: &Record) ->
             )?;
         }
         KIND_PEER => {
-            let local = local_version(db, "SELECT updated_at, device_id FROM peers WHERE node_id=?1", &r.id)?;
-            if local.as_ref().is_some_and(|(u, dev)| !r.wins_over(*u, dev)) {
-                return Ok(false);
+            let Some(m) = peer_merge(db, r)? else { return Ok(false) };
+            if m.wins {
+                db.execute(
+                    "INSERT INTO peers(node_id, name, added_at, updated_at, device_id, deleted, revoked, cleared)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                     ON CONFLICT(node_id) DO UPDATE SET name=?2, added_at=?3, updated_at=?4, device_id=?5,
+                         deleted=?6, revoked=?7, cleared=?8",
+                    params![
+                        r.id,
+                        s(d, "name"),
+                        d.get("added_at").and_then(|x| x.as_i64()).unwrap_or(0),
+                        r.updated_at,
+                        r.device_id,
+                        m.deleted,
+                        nonces_json(&m.revoked),
+                        nonces_json(&m.cleared)
+                    ],
+                )?;
+            } else {
+                db.execute(
+                    "UPDATE peers SET deleted=?2, revoked=?3, cleared=?4 WHERE node_id=?1",
+                    params![r.id, m.deleted, nonces_json(&m.revoked), nonces_json(&m.cleared)],
+                )?;
+                return Ok(true);
             }
-            db.execute(
-                "INSERT INTO peers(node_id, name, added_at, updated_at, device_id, deleted)
-                 VALUES(?1,?2,?3,?4,?5,?6)
-                 ON CONFLICT(node_id) DO UPDATE SET name=?2, added_at=?3, updated_at=?4, device_id=?5, deleted=?6",
-                params![
-                    r.id,
-                    s(d, "name"),
-                    d.get("added_at").and_then(|x| x.as_i64()).unwrap_or(0),
-                    r.updated_at,
-                    r.device_id,
-                    r.deleted
-                ],
-            )?;
             let addr = s(d, "addr");
             if !addr.is_empty() {
                 db.execute(
@@ -264,6 +274,94 @@ pub(crate) fn apply(db: &Connection, books_dir: &std::path::Path, r: &Record) ->
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+pub(crate) type Nonces = std::collections::BTreeSet<String>;
+
+pub(crate) fn nonces(json: &str) -> Nonces {
+    serde_json::from_str(json).unwrap_or_default()
+}
+
+pub(crate) fn nonces_json(n: &Nonces) -> String {
+    serde_json::to_string(n).unwrap_or_else(|_| "[]".into())
+}
+
+fn nonces_of(v: Option<&serde_json::Value>) -> Nonces {
+    v.and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str()).filter(|x| !x.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// See `db::LEGACY_NONCE_SQL`.
+fn legacy_nonce(updated_at: i64, device_id: &str) -> String {
+    format!("legacy:{updated_at}:{device_id}")
+}
+
+/// A new revocation's nonce: the tombstone's origin, so an older app version's relay of it
+/// (which drops the nonce) can be recognised, then the random part that makes it unguessable.
+pub(crate) fn revocation_nonce(updated_at: i64, device_id: &str) -> String {
+    format!("{updated_at}:{device_id}:{}", hex::encode(rand::random::<[u8; 16]>()))
+}
+
+/// Cleared, directly or, for a legacy nonce, through the real nonce of the same tombstone
+/// (an older version relayed it without its nonce).
+fn is_cleared(nonce: &str, cleared: &Nonces) -> bool {
+    cleared.contains(nonce)
+        || nonce.strip_prefix("legacy:").is_some_and(|origin| {
+            let origin = format!("{origin}:");
+            cleared.iter().any(|c| c.starts_with(&origin))
+        })
+}
+
+fn is_revoked(revoked: &Nonces, cleared: &Nonces) -> bool {
+    revoked.iter().any(|n| !is_cleared(n, cleared))
+}
+
+struct PeerMerge {
+    /// The incoming record wins last-writer-wins: take its name and timestamp too.
+    wins: bool,
+    deleted: bool,
+    revoked: Nonces,
+    cleared: Nonces,
+}
+
+/// Merge an incoming `peer` record into the local one. None: nothing changes.
+///
+/// Revocation is one-way under sync and doesn't depend on timestamps or arrival order:
+/// each revocation adds a random nonce to `revoked`, pairing again copies every nonce this
+/// device knows into `cleared`, both merge by union, and a device is revoked while some
+/// revocation isn't cleared. So a far-future record or a fast clock can't undo a
+/// revocation, and clearing one needs its nonce, which only trusted devices hold
+/// (`Store::serve_pull` never sends a device the record about itself). A revocation that
+/// the re-pairing device hadn't heard of still wins when it arrives.
+///
+/// Name, `added_at` and the timestamp stay last-writer-wins.
+fn peer_merge(db: &Connection, r: &Record) -> rusqlite::Result<Option<PeerMerge>> {
+    let local: Option<(i64, String, String, String)> = db
+        .query_row("SELECT updated_at, device_id, revoked, cleared FROM peers WHERE node_id=?1", [&r.id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()?;
+    let (mut revoked, mut cleared) = local.as_ref().map(|(_, _, rv, cl)| (nonces(rv), nonces(cl))).unwrap_or_default();
+    let before = (revoked.len(), cleared.len());
+    if r.data.get("revoked").is_some() {
+        revoked.extend(nonces_of(r.data.get("revoked")));
+        cleared.extend(nonces_of(r.data.get("cleared")));
+    }
+    let wins = local.as_ref().is_none_or(|(u, dev, _, _)| r.wins_over(*u, dev));
+    if r.data.get("revoked").is_none() && r.deleted && wins {
+        // A bare tombstone from an older app version. One that loses last-writer-wins is
+        // stale (a re-pair already replaced it), as that version would treat it. A relay of
+        // a revocation known here by its real nonce adds nothing.
+        let origin = format!("{}:{}:", r.updated_at, r.device_id);
+        if !revoked.iter().any(|n| n.starts_with(&origin)) {
+            revoked.insert(legacy_nonce(r.updated_at, &r.device_id));
+        }
+    }
+    if !wins && (revoked.len(), cleared.len()) == before {
+        return Ok(None);
+    }
+    Ok(Some(PeerMerge { wins, deleted: is_revoked(&revoked, &cleared), revoked, cleared }))
 }
 
 #[cfg(test)]
@@ -308,6 +406,157 @@ mod tests {
         apply(&db, &dir.0, &del).unwrap();
         let n: i64 = db.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
+    }
+
+    fn peer(t: i64, dev: &str, revoked: &[&str], cleared: &[&str]) -> Record {
+        let mut r = rec(KIND_PEER, "c", t, dev, json!({"name": "C", "revoked": revoked, "cleared": cleared}));
+        r.deleted = !revoked.iter().all(|n| cleared.contains(n));
+        r
+    }
+
+    fn trusted(db: &Connection) -> bool {
+        !db.query_row("SELECT deleted FROM peers WHERE node_id='c'", [], |r| r.get::<_, bool>(0)).unwrap()
+    }
+
+    #[test]
+    fn a_synced_record_cannot_undo_a_revocation() {
+        let (db, dir) = temp_db();
+        apply(&db, &dir.0, &peer(10, "a", &[], &[])).unwrap();
+        assert!(apply(&db, &dir.0, &peer(20, "a", &["r1"], &[])).unwrap());
+        // Far-future trust record, as a revoked device or a fast clock would write.
+        apply(&db, &dir.0, &peer(i64::MAX, "z", &[], &[])).unwrap();
+        // Clearing some other revocation doesn't help either.
+        apply(&db, &dir.0, &peer(i64::MAX, "z", &["x"], &["x"])).unwrap();
+        assert!(!trusted(&db));
+        // An older revocation still wins over a newer trust record (clock skew).
+        let (db, dir) = temp_db();
+        apply(&db, &dir.0, &peer(100, "z", &[], &[])).unwrap();
+        apply(&db, &dir.0, &peer(5, "a", &["r1"], &[])).unwrap();
+        assert!(!trusted(&db));
+    }
+
+    #[test]
+    fn a_re_pair_clears_the_revocations_it_knew_and_no_others() {
+        let (db, dir) = temp_db();
+        apply(&db, &dir.0, &peer(20, "a", &["r1"], &[])).unwrap();
+        // The re-pair, with an older timestamp: the nonce decides, not the clock.
+        assert!(apply(&db, &dir.0, &peer(15, "a", &["r1"], &["r1"])).unwrap());
+        assert!(trusted(&db));
+        // The tombstone relayed late is already cleared.
+        assert!(!apply(&db, &dir.0, &peer(20, "a", &["r1"], &[])).unwrap());
+        assert!(trusted(&db));
+        // A newer trust record that knows no revocations changes nothing.
+        apply(&db, &dir.0, &peer(30, "b", &[], &[])).unwrap();
+        assert!(trusted(&db));
+        // A revocation the re-pair didn't know about wins.
+        apply(&db, &dir.0, &peer(10, "b", &["r2"], &[])).unwrap();
+        assert!(!trusted(&db));
+    }
+
+    /// Fable's review: revoke, re-pair, revoke, re-pair while D is offline holding the
+    /// first tombstone. D must end up trusting C, and its old tombstone must not re-revoke.
+    #[test]
+    fn two_revoke_and_re_pair_cycles_converge() {
+        let (d, dir) = temp_db();
+        apply(&d, &dir.0, &peer(20, "a", &["r1"], &[])).unwrap();
+        assert!(apply(&d, &dir.0, &peer(40, "a", &["r1", "r2"], &["r1", "r2"])).unwrap());
+        assert!(trusted(&d));
+        let (a, dir_a) = temp_db();
+        apply(&a, &dir_a.0, &peer(40, "a", &["r1", "r2"], &["r1", "r2"])).unwrap();
+        apply(&a, &dir_a.0, &peer(20, "a", &["r1"], &[])).unwrap();
+        assert!(trusted(&a));
+    }
+
+    /// Fable's review: before the revocation, C plants a tombstone about itself with a
+    /// nonce it chose, and a trust record clearing that nonce. Neither touches A's r1.
+    #[test]
+    fn a_chosen_nonce_does_not_clear_a_real_revocation() {
+        let (db, dir) = temp_db();
+        apply(&db, &dir.0, &peer(i64::MAX, "c", &["n"], &[])).unwrap();
+        apply(&db, &dir.0, &peer(i64::MAX, "c", &["n"], &["n"])).unwrap();
+        apply(&db, &dir.0, &peer(20, "a", &["r1"], &[])).unwrap();
+        assert!(!trusted(&db));
+    }
+
+    #[test]
+    fn tombstones_from_older_versions_get_a_shared_nonce_that_a_re_pair_can_clear() {
+        let (db, dir) = temp_db();
+        // An older version's tombstone: no nonce fields.
+        let mut old = rec(KIND_PEER, "c", 20, "a", json!({"name": "C"}));
+        old.deleted = true;
+        assert!(apply(&db, &dir.0, &old).unwrap());
+        assert!(!trusted(&db));
+        // A re-pair on a device that migrated the same tombstone clears it.
+        assert!(apply(&db, &dir.0, &peer(30, "a", &["legacy:20:a"], &["legacy:20:a"])).unwrap());
+        assert!(trusted(&db));
+        // The same old tombstone arriving again changes nothing.
+        assert!(!apply(&db, &dir.0, &old).unwrap());
+        assert!(trusted(&db));
+    }
+
+    /// Fable's review: new A revokes C (real nonce), an older-version B relays the
+    /// tombstone without it, A re-pairs C. B's stale copy must not re-revoke C on D,
+    /// whichever order D hears things in.
+    #[test]
+    fn an_older_versions_relay_of_a_cleared_revocation_does_not_re_revoke() {
+        let r1 = "20:a:f00d";
+        let mut relayed = rec(KIND_PEER, "c", 20, "a", json!({"name": "C"}));
+        relayed.deleted = true;
+        let re_pair = peer(30, "a", &[r1], &[r1]);
+
+        // The re-pair first: the relayed tombstone is stale.
+        let (db, dir) = temp_db();
+        apply(&db, &dir.0, &re_pair).unwrap();
+        assert!(!apply(&db, &dir.0, &relayed).unwrap());
+        assert!(trusted(&db));
+
+        // The relayed tombstone first: its legacy nonce is cleared through r1.
+        let (db, dir) = temp_db();
+        apply(&db, &dir.0, &relayed).unwrap();
+        assert!(!trusted(&db));
+        apply(&db, &dir.0, &peer(20, "a", &[r1], &[])).unwrap();
+        apply(&db, &dir.0, &re_pair).unwrap();
+        assert!(trusted(&db));
+
+        // A relay of a tombstone known by its real nonce adds no legacy one.
+        let (db, dir) = temp_db();
+        apply(&db, &dir.0, &peer(10, "a", &[], &[])).unwrap();
+        apply(&db, &dir.0, &peer(20, "a", &[r1], &[])).unwrap();
+        let mut newer = relayed.clone();
+        newer.device_id = "b".into();
+        apply(&db, &dir.0, &newer).unwrap();
+        let revoked: String = db.query_row("SELECT revoked FROM peers WHERE node_id='c'", [], |r| r.get(0)).unwrap();
+        assert!(revoked.contains("legacy:20:b"), "a different tombstone does get one: {revoked}");
+        assert!(!revoked.contains("legacy:20:a"));
+    }
+
+    #[test]
+    fn migration_gives_existing_tombstones_the_legacy_nonce() {
+        let dir = TempDir::new();
+        let path = dir.0.join("lectern.db");
+        {
+            let db = crate::db::open(&path).unwrap();
+            // Back to the schema before nonces.
+            db.execute_batch(
+                "DROP TRIGGER cl_peers_upd;
+                 ALTER TABLE peers DROP COLUMN revoked;
+                 ALTER TABLE peers DROP COLUMN cleared;
+                 CREATE TRIGGER cl_peers_upd AFTER UPDATE ON peers WHEN NEW.deleted IS NOT OLD.deleted
+                 BEGIN SELECT 1; END;
+                 INSERT INTO peers(node_id, updated_at, device_id, deleted) VALUES('c', 20, 'a', 1);",
+            )
+            .unwrap();
+        }
+        let db = crate::db::open(&path).unwrap();
+        let row: (String, bool) = db
+            .query_row("SELECT revoked, deleted FROM peers WHERE node_id='c'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(row, (r#"["legacy:20:a"]"#.into(), true));
+        // The recreated trigger relays a change to the nonces alone.
+        db.execute("DELETE FROM changelog", []).unwrap();
+        db.execute(r#"UPDATE peers SET cleared='["legacy:20:a"]' WHERE node_id='c'"#, []).unwrap();
+        let n: i64 = db.query_row("SELECT COUNT(*) FROM changelog WHERE kind='peer'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
     }
 
     /// Book ids are sha256 hex: they name files in books/.
