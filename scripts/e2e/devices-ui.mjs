@@ -326,6 +326,14 @@ check(await until(hasText("Sync to my devices")), "local book offers Sync to my 
 check(!(await evaluate(hasText("Remove download"))), "local book can't remove its only copy");
 await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
 
+// The other menu items act on the book too, after the menu has closed.
+await openMenu();
+check(await until(hasText("Edit info")), "book menu offers Edit info");
+await clickButton("Edit info");
+check(await until("document.querySelector('[role=dialog] #edit-form input')?.value === 'A Field Guide'"), "Edit info opens a dialog for that book");
+await clickButton("", "[role=dialog] header");
+check(await until("!document.querySelector('[role=dialog]')"), "Edit info closes");
+
 // --- Phone width ------------------------------------------------------------------------
 await viewport(390, 844, true);
 // The tab bar replaces the sidebar once the layout reacts to the new width.
