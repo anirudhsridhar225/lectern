@@ -371,6 +371,7 @@ const sheetProblems = (parts) => evaluate(`(() => {
 await evaluate(`document.head.insertAdjacentHTML("beforeend", "<style>.scroll { isolation: isolate; }</style>")`);
 await clickButton("Pair a device");
 check(await until("document.querySelector('[role=dialog] .qr svg')"), "phone: Pair a device shows the QR code");
+check(await evaluate(`!!document.querySelector("[role=dialog]").closest(".scroll")`), "phone: the sheet renders inside the isolated scroller (so the tab bar check means something)");
 await sleep(400); // let the sheet finish sliding up
 const pairSheet = await sheetProblems([".qr", ".hint", ".ticket code", ".ticket button", ".expiry"]);
 check(pairSheet.length === 0, `phone: Pair a device fits the screen${pairSheet.length ? ": " + pairSheet.join("; ") : ""}`);
