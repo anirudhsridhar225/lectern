@@ -3,7 +3,7 @@
   import { fade } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import Icon from "./Icon.svelte";
-  import { media } from "../../lib/ui.svelte";
+  import { media, modals } from "../../lib/ui.svelte";
 
   let { open, title, onclose, children, actions, width = 440 }: {
     open: boolean;
@@ -27,6 +27,13 @@
     }
   }
 
+  // Counted from when the layer appears until its closing animation ends (the App hides the
+  // phone tab bar meanwhile).
+  function counted(_node: HTMLElement) {
+    modals.open++;
+    return { destroy: () => { modals.open--; } };
+  }
+
   function autofocus(node: HTMLElement) {
     requestAnimationFrame(() => {
       const el =
@@ -40,7 +47,7 @@
 <svelte:window {onkeydown} />
 
 {#if open}
-  <div class="layer" class:sheet={!media.desktop}>
+  <div class="layer" class:sheet={!media.desktop} use:counted>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="scrim" transition:fade={{ duration: 160 }} onclick={onclose}></div>
     <div class="dialog" role="dialog" aria-modal="true" aria-label={title} style:--w="{width}px" transition:pop use:autofocus>

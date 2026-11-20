@@ -50,4 +50,7 @@ export function confirmDialog(opts: Omit<ConfirmRequest, "resolve">): Promise<bo
 // ---- responsive ----
 const mq = window.matchMedia("(min-width: 900px)");
 export const media = $state({ desktop: mq.matches });
+
+/** How many dialogs are on screen, counting one that is still animating closed. */
+export const modals = $state({ open: 0 });
 mq.addEventListener("change", (e) => (media.desktop = e.matches));

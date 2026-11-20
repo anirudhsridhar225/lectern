@@ -366,12 +366,14 @@ const sheetProblems = (parts) => evaluate(`(() => {
   }
   return out;
 })()`);
-// iOS WebKit makes Settings' scroller (-webkit-overflow-scrolling: touch) a stacking context,
-// which Chromium doesn't; isolation: isolate reproduces that here.
+// On iOS the tab bar drew over sheets opened inside the page whatever the z-indexes said, so
+// it is hidden while a dialog is open. isolation: isolate on the scroller reproduces a stacking
+// context like iOS's, so the covered checks below can't pass on z-index luck alone.
 await evaluate(`document.head.insertAdjacentHTML("beforeend", "<style>.scroll { isolation: isolate; }</style>")`);
 await clickButton("Pair a device");
 check(await until("document.querySelector('[role=dialog] .qr svg')"), "phone: Pair a device shows the QR code");
 check(await evaluate(`!!document.querySelector("[role=dialog]").closest(".scroll")`), "phone: the sheet renders inside the isolated scroller (so the tab bar check means something)");
+check(await evaluate(`getComputedStyle(document.querySelector("nav.tabbar")).visibility === "hidden"`), "phone: the tab bar steps aside while the sheet is open");
 await sleep(400); // let the sheet finish sliding up
 const pairSheet = await sheetProblems([".qr", ".hint", ".ticket code", ".ticket button", ".expiry"]);
 check(pairSheet.length === 0, `phone: Pair a device fits the screen${pairSheet.length ? ": " + pairSheet.join("; ") : ""}`);
@@ -388,6 +390,7 @@ await viewport(390, 844, true);
 await sleep(300);
 await clickButton("", "[role=dialog] header");
 check(await until("!document.querySelector('[role=dialog]')"), "phone: Pair a device closes");
+check(await until(`getComputedStyle(document.querySelector("nav.tabbar")).visibility === "visible"`), "phone: the tab bar comes back once the sheet has closed");
 
 await clickButton("Join a device");
 await clickButton("Use a QR code or pairing key instead");

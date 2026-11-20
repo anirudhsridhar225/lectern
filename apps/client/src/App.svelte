@@ -13,7 +13,7 @@
   import LibraryView from "./components/library/LibraryView.svelte";
   import ReaderHost from "./components/readers/ReaderHost.svelte";
   import { nav, applyTheme, dataVersion, type Section } from "./lib/nav.svelte";
-  import { media } from "./lib/ui.svelte";
+  import { media, modals } from "./lib/ui.svelte";
   import { feeds, loadFeeds, refresh, view } from "./lib/feeds.svelte";
   import { startSync, stopSync } from "./lib/sync";
   import KeyringGate from "./components/common/KeyringGate.svelte";
@@ -124,7 +124,7 @@
   }
 </script>
 
-<div class="app" class:desktop={media.desktop} class:mobile={!media.desktop} inert={!!keyring}>
+<div class="app" class:desktop={media.desktop} class:mobile={!media.desktop} class:modal={modals.open > 0} inert={!!keyring}>
   {#if media.desktop}
     <aside class="sidebar"><Sidebar /></aside>
   {/if}
@@ -213,10 +213,10 @@
 
   .mobile { flex-direction: column; }
   .mobile main { flex: 1; min-height: 0; height: auto; }
-  /* Dialogs opened from a page render inside it. If anything in the page makes a stacking
-     context (on iOS, Settings' -webkit-overflow-scrolling scroller does), the tab bar (z 20)
-     would draw over the sheet; lifting main above it while a dialog is open avoids that. */
-  .mobile main:has(:global([role="dialog"][aria-modal="true"])) { z-index: 21; }
+  /* Dialogs opened from a page render inside it, and on iOS the tab bar still drew over their
+     sheets whatever the z-indexes said (it has its own backdrop-filter layer). A sheet covers
+     that area anyway, so the tab bar steps aside while one is open, as native sheets do. */
+  .mobile.modal .tabbar { visibility: hidden; }
   .topbar {
     flex: none; display: flex; align-items: center; gap: 4px; padding: calc(8px + var(--safe-top)) 10px 8px;
     border-bottom: 1px solid var(--border); background: var(--bg);
