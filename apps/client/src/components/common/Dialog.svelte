@@ -55,16 +55,23 @@
 {/if}
 
 <style>
-  .layer { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px; }
+  /* minmax(0, 1fr): auto tracks would grow to fit the content (a long unbreakable pairing key,
+     or a dialog taller than a landscape phone), pushing it off screen instead of scrolling. */
+  .layer {
+    position: fixed; inset: 0; z-index: 60; display: grid;
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+    place-items: center; padding: 24px;
+  }
   .scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .38); backdrop-filter: blur(2px); }
   .dialog {
-    position: relative; width: min(var(--w), 100%); max-height: calc(100% - 48px); display: flex; flex-direction: column;
+    position: relative; width: min(var(--w), 100%); min-width: 0; max-height: calc(100% - 48px); display: flex; flex-direction: column;
     background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-l); box-shadow: var(--shadow), 0 24px 64px rgba(0,0,0,.18);
     user-select: none;
   }
   header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 14px 4px 20px; }
   h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
   .body { padding: 10px 20px 4px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+  .body:last-child { padding-bottom: 20px; }
   footer { display: flex; justify-content: flex-end; gap: 8px; padding: 16px 20px 20px; }
 
   .sheet { place-items: end stretch; padding: 0; }

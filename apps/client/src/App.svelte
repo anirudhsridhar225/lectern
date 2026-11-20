@@ -213,6 +213,10 @@
 
   .mobile { flex-direction: column; }
   .mobile main { flex: 1; min-height: 0; height: auto; }
+  /* Dialogs opened from a page render inside it. If anything in the page makes a stacking
+     context (on iOS, Settings' -webkit-overflow-scrolling scroller does), the tab bar (z 20)
+     would draw over the sheet; lifting main above it while a dialog is open avoids that. */
+  .mobile main:has(:global([role="dialog"][aria-modal="true"])) { z-index: 21; }
   .topbar {
     flex: none; display: flex; align-items: center; gap: 4px; padding: calc(8px + var(--safe-top)) 10px 8px;
     border-bottom: 1px solid var(--border); background: var(--bg);

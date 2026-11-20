@@ -77,7 +77,8 @@
   /* Shared with the section components rendered inside (DevicesSection, SyncSection). */
   .wrap :global {
     section { margin-bottom: 28px; }
-    h2 { margin: 0 0 8px 4px; font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-faint); }
+    /* Only section headings: dialogs opened from these sections have their own <h2>. */
+    section > h2 { margin: 0 0 8px 4px; font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-faint); }
     .card { background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-l); padding: 16px; display: flex; flex-direction: column; gap: 14px; }
     .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .text { display: flex; flex-direction: column; gap: 2px; }
