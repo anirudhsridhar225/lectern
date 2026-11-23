@@ -75,7 +75,8 @@ const FAKE_CORE = String.raw`(() => {
     list_books: () => s.books,
     p2p_status: status,
     p2p_create_invite: () => ({
-      ticket: "lectern1:eyJhZGRyIjp7fSwidG9rZW4iOiJ0In0", expires_at: Date.now() + 600000,
+      // Real tickets are ~500 characters of unbroken base64; the layout has to cope with that.
+      ticket: "lectern1:" + "eyJhZGRyIjp7fSwidG9rZW4iOiJ0In0".repeat(16), expires_at: Date.now() + 600000,
       qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" data-test="qr"><rect x="1" y="1" width="7" height="7" fill="currentColor"/></svg>',
     }),
     p2p_pair: ({ ticket }) => {
@@ -196,6 +197,7 @@ check(await until(hasText("lectern1:")), "pairing dialog shows the code as text"
 check(await until("/expires in [0-9]+:[0-9]{2}/.test(document.body.innerText)"), "pairing key shows a countdown");
 check(await until("window.__core.pairingOpen === true"), "opening Pair a device advertises it (p2p_set_pairing_open true)");
 check(await evaluate(hasText("Join a device")), "pair dialog points the other device at Join a device");
+await sleep(300); // let the dialog finish fading in
 await shot("02-pair-dialog");
 
 // Host side of code pairing: a nearby device picks this one; compare and confirm.
@@ -326,6 +328,14 @@ check(await until(hasText("Sync to my devices")), "local book offers Sync to my 
 check(!(await evaluate(hasText("Remove download"))), "local book can't remove its only copy");
 await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
 
+// The other menu items act on the book too, after the menu has closed.
+await openMenu();
+check(await until(hasText("Edit info")), "book menu offers Edit info");
+await clickButton("Edit info");
+check(await until("document.querySelector('[role=dialog] #edit-form input')?.value === 'A Field Guide'"), "Edit info opens a dialog for that book");
+await clickButton("", "[role=dialog] header");
+check(await until("!document.querySelector('[role=dialog]')"), "Edit info closes");
+
 // --- Phone width ------------------------------------------------------------------------
 await viewport(390, 844, true);
 // The tab bar replaces the sidebar once the layout reacts to the new width.
@@ -334,6 +344,63 @@ await evaluate(`[...document.querySelectorAll('nav.tabbar button')].find((b) => 
 check(await until(hasText("Pair a device")), "settings reachable on a phone");
 check(await evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "no horizontal scroll at 390px");
 await shot("05-phone-settings");
+
+// The pairing sheets fit a phone: the long key doesn't widen them, they cover the tab bar,
+// and Settings' section-heading style doesn't leak into their titles.
+const sheetProblems = (parts) => evaluate(`(() => {
+  const d = document.querySelector("[role=dialog]");
+  if (!d) return ["no dialog"];
+  const out = [];
+  const r = d.getBoundingClientRect();
+  if (r.left < -1 || r.right > innerWidth + 1) out.push("sheet is " + Math.round(r.width) + "px wide on a " + innerWidth + "px screen");
+  if (r.top < -1 || r.bottom > innerHeight + 1) out.push("sheet runs " + Math.round(r.bottom - innerHeight) + "px off the bottom");
+  const tab = document.querySelector("nav.tabbar").getBoundingClientRect();
+  if (document.elementFromPoint(tab.left + tab.width / 2, tab.top + tab.height / 2)?.closest("nav.tabbar")) out.push("tab bar draws over the sheet");
+  if (getComputedStyle(d.querySelector("h2")).textTransform !== "none") out.push("title is styled as a Settings section heading");
+  for (const sel of ${J(["button[aria-label=Close]"])}.concat(${J(parts)})) {
+    const el = d.querySelector(sel);
+    if (!el) { out.push(sel + " missing"); continue; }
+    const b = el.getBoundingClientRect();
+    if (b.left < 0 || b.top < 0 || b.right > innerWidth || b.bottom > innerHeight) out.push(sel + " is off screen");
+    else if (!d.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2))) out.push(sel + " is covered");
+  }
+  return out;
+})()`);
+// On iOS the tab bar drew over sheets opened inside the page whatever the z-indexes said, so
+// it is hidden while a dialog is open. isolation: isolate on the scroller reproduces a stacking
+// context like iOS's, so the covered checks below can't pass on z-index luck alone.
+await evaluate(`document.head.insertAdjacentHTML("beforeend", "<style>.scroll { isolation: isolate; }</style>")`);
+await clickButton("Pair a device");
+check(await until("document.querySelector('[role=dialog] .qr svg')"), "phone: Pair a device shows the QR code");
+check(await evaluate(`!!document.querySelector("[role=dialog]").closest(".scroll")`), "phone: the sheet renders inside the isolated scroller (so the tab bar check means something)");
+check(await evaluate(`getComputedStyle(document.querySelector("nav.tabbar")).visibility === "hidden"`), "phone: the tab bar steps aside while the sheet is open");
+await sleep(400); // let the sheet finish sliding up
+const pairSheet = await sheetProblems([".qr", ".hint", ".ticket code", ".ticket button", ".expiry"]);
+check(pairSheet.length === 0, `phone: Pair a device fits the screen${pairSheet.length ? ": " + pairSheet.join("; ") : ""}`);
+await shot("06-phone-pair-sheet");
+// Landscape: shorter than the sheet, so it has to stay on screen and scroll. Toasts from the
+// steps above sit over the top of the screen there, so dismiss them first.
+await evaluate(`document.querySelectorAll(".toast button[aria-label=Dismiss]").forEach((b) => b.click())`);
+await viewport(844, 390, true);
+check(await until("!document.querySelector('.toast')"), "toasts dismissed");
+const landscape = await sheetProblems([]);
+check(landscape.length === 0, `phone landscape: Pair a device stays on screen${landscape.length ? ": " + landscape.join("; ") : ""}`);
+check(await evaluate(`(() => { const b = document.querySelector("[role=dialog] .body"); return b.scrollHeight > b.clientHeight; })()`), "phone landscape: the sheet scrolls instead");
+await viewport(390, 844, true);
+await sleep(300);
+await clickButton("", "[role=dialog] header");
+check(await until("!document.querySelector('[role=dialog]')"), "phone: Pair a device closes");
+check(await until(`getComputedStyle(document.querySelector("nav.tabbar")).visibility === "visible"`), "phone: the tab bar comes back once the sheet has closed");
+
+await clickButton("Join a device");
+await clickButton("Use a QR code or pairing key instead");
+await type("#join-form textarea", "lectern1:" + "eyJhZGRyIjp7fSwidG9rZW4iOiJ0In0".repeat(16));
+await sleep(400);
+const joinSheet = await sheetProblems(["textarea", "footer .btn-primary"]);
+check(joinSheet.length === 0, `phone: Join a device fits the screen${joinSheet.length ? ": " + joinSheet.join("; ") : ""}`);
+await shot("07-phone-join-sheet");
+await clickButton("Cancel", "[role=dialog]");
+check(await until("!document.querySelector('[role=dialog]')"), "phone: Join a device closes");
 
 check(errors.length === 0, `no uncaught page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
 

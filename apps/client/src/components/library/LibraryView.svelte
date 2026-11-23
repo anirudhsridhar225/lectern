@@ -224,23 +224,16 @@
   function openMenu(b: Book, p: PressPoint) {
     menu = { book: b, x: p.x, y: p.y };
   }
-  const menuItems = $derived<MenuItem[]>(
-    menu
-      ? [
-          { label: "Open", icon: "book-open", action: () => openBook(menu!.book) },
-          {
-            label: "Edit info",
-            icon: "edit",
-            action: () => {
-              const b = menu!.book;
-              editing = { book: b, title: displayTitle(b), author: b.author };
-            },
-          },
-          ...syncItems(menu.book),
-          { label: "Delete", icon: "trash", danger: true, action: () => (deleting = menu!.book) },
-        ]
-      : [],
-  );
+  // Each action keeps its own book: BookMenu closes the menu (menu = null) before running it.
+  const menuItems = $derived<MenuItem[]>(menu ? bookMenuItems(menu.book) : []);
+  function bookMenuItems(b: Book): MenuItem[] {
+    return [
+      { label: "Open", icon: "book-open", action: () => openBook(b) },
+      { label: "Edit info", icon: "edit", action: () => (editing = { book: b, title: displayTitle(b), author: b.author }) },
+      ...syncItems(b),
+      { label: "Delete", icon: "trash", danger: true, action: () => (deleting = b) },
+    ];
+  }
 
   // ---------- selective sync ----------
   function syncItems(b: Book): MenuItem[] {
