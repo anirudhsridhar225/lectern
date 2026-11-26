@@ -297,8 +297,10 @@ fn legacy_nonce(updated_at: i64, device_id: &str) -> String {
     format!("legacy:{updated_at}:{device_id}")
 }
 
-/// A new revocation's nonce: the tombstone's origin, so an older app version's relay of it
+/// A new revocation's nonce (tests only: this version's Remove no longer revokes, see
+/// `Store::revoke_peer`): the tombstone's origin, so an older app version's relay of it
 /// (which drops the nonce) can be recognised, then the random part that makes it unguessable.
+#[cfg(test)]
 pub(crate) fn revocation_nonce(updated_at: i64, device_id: &str) -> String {
     format!("{updated_at}:{device_id}:{}", hex::encode(rand::random::<[u8; 16]>()))
 }

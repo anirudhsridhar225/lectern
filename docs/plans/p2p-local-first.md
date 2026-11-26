@@ -95,8 +95,8 @@ only as a "nearby device" discovery hint, never for moving files.
   `peers(node_id, name, group, added_at, revoked)`. Peer lists are themselves synced
   records, so pairing one device propagates to all of them.
 - Connections from NodeIds outside `peers` are rejected at the ALPN handler.
-- Revoke = a synced `peer` record with `deleted=1`. Rotating the group secret is a
-  follow-up.
+- Revoke = a synced `peer` record with `deleted=1` (until 2026-11-26; Remove is now
+  local to two devices, see below). Rotating the group secret is a follow-up.
 - **Changed 2026-11-20 (#44):** revocation is one-way under sync. Each revocation adds a
   random nonce to the peer record's `revoked` set; pairing again copies every nonce the
   device knows into `cleared`; both merge by union, and a device is revoked while some
@@ -107,6 +107,25 @@ only as a "nearby device" discovery hint, never for moving files.
   nonce. Tombstones from before nonces get a deterministic `legacy:` nonce. Revoking and
   pairing poke every peer so the change lands right away. Not covered: anything a
   malicious device did while it was still trusted (e.g. pairing a second identity).
+- **Changed 2026-11-26:** Remove unpairs only the two devices involved. When A removes
+  B, A sets a local flag (`peer_state.removed_by_me`): it stops listing, dialing and
+  trusting B, and nothing is synced, so every other device keeps B. A pokes B; B's pull
+  back is refused with QUIC close code 2 ("removed"), and B sets its own local flag
+  (`removed_me`) and drops A (an offline B hears at its next sync). Their changes may
+  still reach each other through a third device. Neither passes the other's live `peer`
+  record on any more, so a device paired with one of them later doesn't inherit a device
+  that would refuse it; devices paired with both still pass it on, and a tombstone (an
+  older version's revocation) is passed on regardless. That holds for the removed device
+  only once it has heard: one that was offline keeps vouching for its remover until its
+  next sync. Pairing the two again clears both flags and logs their records again. The
+  flags are local, so a reinstall that keeps its key but loses its database forgets a
+  removal it made or heard of. Accepted limits: a device that hadn't yet pulled B's
+  record when A removed B doesn't learn of B from A (B lists it but is refused as "not
+  paired" until both sync with a device that knows both, or they pair); and A also
+  withholds B's live record when it carries the clearing of an older version's
+  revocation, which only delays that clearing for devices that sync through A alone. The
+  nonce-based revocation above stays only so tombstones written by older versions are
+  still honoured; this version no longer writes them.
 
 - **Changed during phase 1 (2026-11-13):** the ticket carries a **one-time invite token**
   (10-minute expiry, single use, kept only in memory) instead of a long-lived group secret.

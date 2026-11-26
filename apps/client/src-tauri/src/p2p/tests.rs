@@ -10,7 +10,10 @@
 use std::sync::{Arc, Mutex};
 
 use iroh::{endpoint::presets, Endpoint, RelayMode};
-use lectern_proto::*;
+use lectern_proto::{
+    p2p::{SyncRequest, SyncResponse},
+    *,
+};
 use rusqlite::Connection;
 
 use super::{Node, Store};
@@ -86,6 +89,28 @@ impl Device {
         self.node.pair(&ticket).await.unwrap()
     }
 
+    /// Names of the devices this one lists, sorted.
+    fn listed(&self) -> Vec<String> {
+        let mut v: Vec<_> = self.store.peers(&self.node.id()).unwrap().into_iter().map(|p| p.name).collect();
+        v.sort();
+        v
+    }
+
+    /// What the Remove button does (`p2p_revoke`).
+    fn remove(&self, other: &Device) {
+        self.node.remove_peer(&other.node.id()).unwrap();
+    }
+
+    /// When this device heard that `other` removed it (0: it hasn't).
+    fn removed_me(&self, other: &Device) -> i64 {
+        self.one(&format!("SELECT removed_me FROM peer_state WHERE node_id='{}'", other.node.id())).unwrap_or(0)
+    }
+
+    /// When this device removed `other` (0: it hasn't).
+    fn removed_by_me(&self, other: &Device) -> i64 {
+        self.one(&format!("SELECT removed_by_me FROM peer_state WHERE node_id='{}'", other.node.id())).unwrap_or(0)
+    }
+
     async fn sync(&self) {
         let report = self.node.sync_all().await.unwrap();
         let errors: Vec<_> = self
@@ -131,13 +156,8 @@ async fn three_devices(mode: &Mode) {
     settle(&[&a, &b, &c]).await;
 
     // Peer lists propagate: A learns about C through B, and C can now sync with A directly.
-    let names = |d: &Device| -> Vec<String> {
-        let mut v: Vec<_> = d.node.store().peers(&d.node.id()).unwrap().into_iter().map(|p| p.name).collect();
-        v.sort();
-        v
-    };
-    assert_eq!(names(&a), ["B", "C"]);
-    assert_eq!(names(&c), ["A", "B"]);
+    assert_eq!(a.listed(), ["B", "C"]);
+    assert_eq!(c.listed(), ["A", "B"]);
 
     // Add / edit, relayed A → B → C.
     add_feed(&a, "f1", "Feed one", 10);
@@ -240,6 +260,7 @@ async fn three_devices(mode: &Mode) {
     );
 
     // --- Revocation ----------------------------------------------------------
+    // A synced tombstone, as an older version's Remove wrote it: still honoured.
     let c_id = c.node.id();
     a.node.store().revoke_peer(&c_id).unwrap();
     settle(&[&a, &b]).await;
@@ -265,7 +286,8 @@ async fn eventually(what: &str, cond: impl Fn() -> bool) {
 
 /// Issue #44: A, B and C are paired; A revokes C. A far-future trust record for C on B
 /// doesn't undo it, the revocation reaches B without B syncing, and pairing C again
-/// brings it back everywhere.
+/// brings it back everywhere. Remove no longer revokes (it unpairs two devices only), but
+/// devices on older versions still write these tombstones, so they must still hold.
 #[tokio::test(flavor = "multi_thread")]
 async fn lan_revocation_sticks_and_a_re_pair_clears_it() {
     let mode = Mode::Lan;
@@ -333,9 +355,10 @@ async fn lan_revocation_sticks_and_a_re_pair_clears_it() {
     }
 }
 
-/// A removes B. When B next syncs, A (and C, which heard of the removal) say so, and B
-/// drops them from its own list. Only B: C still trusts A. A device A merely hasn't paired
-/// with isn't told it was removed. Pairing B again brings everyone back.
+/// An older version's Remove: A revokes B with a synced tombstone, so C drops B too. When
+/// B next syncs, A and C both say so, and B drops them from its own list, only there: A
+/// and C still trust each other. Pairing B with A again lists A at once, and C at B's
+/// next Sync now, once C has heard of the re-pair.
 #[tokio::test(flavor = "multi_thread")]
 async fn lan_a_removed_device_drops_the_devices_that_removed_it() {
     let mode = Mode::Lan;
@@ -366,19 +389,15 @@ async fn lan_a_removed_device_drops_the_devices_that_removed_it() {
     assert!(c.store.is_peer(&a_id).unwrap() && a.store.is_peer(&c_id).unwrap());
     settle(&[&a, &c]).await;
 
-    // A device A has never paired with (it thinks it has) is refused, but not told it was
-    // removed, so it keeps A.
-    let d = Device::new("D", &mode).await;
-    d.sql(&format!("INSERT INTO peers(node_id, name, updated_at, device_id) VALUES('{a_id}', 'A', 1, 'x')"));
-    d.store.set_peer_addr(&a_id, &serde_json::to_string(&a.node.endpoint().addr()).unwrap()).unwrap();
-    let err = d.node.sync_peer(&a_id).await.unwrap_err();
-    assert!(!err.is::<super::RemovedUs>(), "{err:#}");
-    assert!(d.store.is_peer(&a_id).unwrap());
-
-    // Pairing B with A again: B is back in the group, and tries C again too.
+    // Pairing B with A again lists A at once. C, not yet: pairing with A says nothing
+    // about C.
     b.pair_with(&a).await;
-    assert!(b.store.is_peer(&a_id).unwrap() && b.store.is_peer(&c_id).unwrap());
+    assert!(b.store.is_peer(&a_id).unwrap() && !b.store.is_peer(&c_id).unwrap());
     eventually("C trusts B again", || c.store.is_peer(&b_id).unwrap()).await;
+    // C has heard of the re-pair, so Sync now asking it again lists it, quietly.
+    let report = b.node.sync_all().await.unwrap();
+    assert!(report.removed_by.is_empty() && report.peers_failed == 0, "{report:?}");
+    assert!(b.store.is_peer(&c_id).unwrap(), "Sync now asks C again");
     settle(&[&a, &b, &c]).await;
     assert_eq!(b.store.peers(&b_id).unwrap().len(), 2);
 
@@ -387,7 +406,7 @@ async fn lan_a_removed_device_drops_the_devices_that_removed_it() {
     b.store.mark_removed_me(&c_id).unwrap();
     assert!(!b.store.is_peer(&c_id).unwrap());
     c.node.sync_peer(&b_id).await.unwrap();
-    assert!(b.store.is_peer(&c_id).unwrap(), "C connecting clears the stale mark");
+    assert!(b.store.is_peer(&c_id).unwrap(), "C pulling clears the stale mark");
     assert_eq!(b.store.peers(&b_id).unwrap().len(), 2);
     // Or B's own Sync now does, by asking again; nothing is reported as removed.
     b.store.mark_removed_me(&a_id).unwrap();
@@ -397,7 +416,7 @@ async fn lan_a_removed_device_drops_the_devices_that_removed_it() {
     assert!(b.store.is_peer(&a_id).unwrap(), "Sync now asks a stale remover again");
     assert_eq!(b.store.peers(&b_id).unwrap().len(), 2);
 
-    for dev in [&a, &b, &c, &d] {
+    for dev in [&a, &b, &c] {
         dev.node.shutdown().await;
     }
 }
@@ -411,13 +430,645 @@ async fn lan_a_stale_removed_right_after_pairing_is_not_acted_on() {
     a.pair_with(&b).await;
     settle(&[&a, &b]).await;
     let (a_id, b_id) = (a.node.id(), b.node.id());
-    a.store.revoke_peer(&b_id).unwrap();
+    a.store.remove_peer(&b_id).unwrap();
 
     b.store.add_peer_at(&a_id, "A", None).unwrap();
-    let err = b.node.sync_after_pairing(&a_id).await.unwrap_err();
+    let err = b.node.sync_after_pairing(&a_id, true).await.unwrap_err();
     assert!(err.is::<super::RemovedUs>(), "{err:#}");
     assert!(b.store.is_peer(&a_id).unwrap(), "A stays listed after a fresh pairing");
     assert_eq!(b.store.peers(&b_id).unwrap().len(), 1);
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
+    }
+}
+
+// ---- Remove: unpairs two devices only ----------------------------------------
+
+/// A, B and C, each listing the other two.
+async fn three_paired() -> (Device, Device, Device) {
+    let mode = Mode::Lan;
+    let (a, b, c) = (Device::new("A", &mode).await, Device::new("B", &mode).await, Device::new("C", &mode).await);
+    a.pair_with(&b).await;
+    b.pair_with(&c).await;
+    settle(&[&a, &b, &c]).await;
+    assert_eq!(a.listed(), ["B", "C"]);
+    assert_eq!(b.listed(), ["A", "C"]);
+    assert_eq!(c.listed(), ["A", "B"]);
+    (a, b, c)
+}
+
+type Reports = tokio::sync::broadcast::Receiver<super::SyncReport>;
+
+/// The next report of a pull a peer started that `want` accepts; earlier ones are skipped.
+async fn next_report(rx: &mut Reports, what: &str, want: impl Fn(&super::SyncReport) -> bool) -> super::SyncReport {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let report = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting: {what}"))
+            .unwrap();
+        if want(&report) {
+            return report;
+        }
+    }
+}
+
+/// Watch `rx` for `secs`: no report says some device removed this one. A lagged receiver
+/// missed reports, so that fails too.
+async fn assert_not_told_removed(rx: &mut Reports, secs: u64) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Err(_) => return,
+            Ok(Ok(report)) => assert!(report.removed_by.is_empty(), "{report:?}"),
+            Ok(Err(e)) => panic!("{e}"),
+        }
+    }
+}
+
+/// Where the `peer` record about `id` sits in `d`'s changelog.
+fn peer_seq(d: &Device, id: &str) -> Option<i64> {
+    d.one(&format!("SELECT seq FROM changelog WHERE kind='peer' AND id='{id}'"))
+}
+
+/// The lasting check after pairing again (a quiet window alone would pass if a bogus
+/// report came late): a round on each side says nobody removed anyone, and both list each
+/// other with no removal flag left.
+async fn assert_paired_again(x: &Device, y: &Device) {
+    for (d, other) in [(x, y), (y, x)] {
+        let report = d.node.sync_all().await.unwrap();
+        assert!(report.removed_by.is_empty() && report.peers_failed == 0, "{report:?}");
+        assert!(d.store.is_peer(&other.node.id()).unwrap());
+        assert_eq!((d.removed_me(other), d.removed_by_me(other)), (0, 0));
+    }
+}
+
+fn empty_page() -> super::store::Page {
+    super::store::Page { records: vec![], cursor: 0, more: false }
+}
+
+/// A, B and C are paired; A removes B. B hears at once (A pokes it) and drops A. C keeps
+/// both, nothing about it is synced, and C still syncs with each of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_remove_unpairs_only_the_two_devices() {
+    let (a, b, c) = three_paired().await;
+    let (a_id, b_id, c_id) = (a.node.id(), b.node.id(), c.node.id());
+    let (seq, b_seq) = (a.store.max_seq().unwrap(), peer_seq(&a, &b_id));
+    let mut b_events = b.node.sync_events();
+
+    a.remove(&b);
+    // Nothing for the other devices to pull: removing is local to A.
+    assert_eq!(a.store.max_seq().unwrap(), seq);
+    assert_eq!(peer_seq(&a, &b_id), b_seq);
+    assert_eq!(a.listed(), ["C"]);
+    assert!(!a.store.is_peer(&b_id).unwrap() && !a.store.trusts(&b_id).unwrap());
+
+    // B hears from A's poke, without syncing, and says so.
+    eventually("B drops A", || !b.store.is_peer(&a_id).unwrap()).await;
+    let told = next_report(&mut b_events, "B is told", |r| !r.removed_by.is_empty()).await;
+    assert_eq!(told.removed_by, ["A"]);
+    assert_eq!(b.listed(), ["C"]);
+
+    // C keeps both, and no device holds a tombstone for anyone.
+    assert_eq!(c.listed(), ["A", "B"]);
+    assert!(c.store.trusts(&a_id).unwrap() && c.store.trusts(&b_id).unwrap());
+    for (d, others) in [(&a, [&b_id, &c_id]), (&b, [&a_id, &c_id]), (&c, [&a_id, &b_id])] {
+        for id in others {
+            assert_eq!(d.one::<i64>(&format!("SELECT deleted FROM peers WHERE node_id='{id}'")), Some(0));
+        }
+    }
+
+    // C still syncs with each of them, both ways.
+    add_feed(&a, "fa", "From A", 10);
+    c.sync().await;
+    assert_eq!(c.feed_title("fa").as_deref(), Some("From A"));
+    add_feed(&b, "fb", "From B", 11);
+    c.sync().await;
+    assert_eq!(c.feed_title("fb").as_deref(), Some("From B"));
+    add_feed(&c, "fc", "From C", 12);
+    a.sync().await;
+    b.sync().await;
+    assert_eq!(a.feed_title("fc").as_deref(), Some("From C"));
+    assert_eq!(b.feed_title("fc").as_deref(), Some("From C"));
+    // Accepted: A and B still get each other's changes, relayed through C.
+    settle(&[&a, &b, &c]).await;
+    assert_eq!(b.feed_title("fa").as_deref(), Some("From A"));
+    assert_eq!(a.feed_title("fb").as_deref(), Some("From B"));
+
+    // A refuses B. B's Sync now asks A again, and that stays quiet: no second message.
+    let report = b.node.sync_all().await.unwrap();
+    assert!(report.removed_by.is_empty() && report.peers_failed == 0 && report.peers_ok == 1, "{report:?}");
+    assert_eq!(b.listed(), ["C"]);
+    assert!(a.store.apply_page(&b_id, &empty_page()).is_err(), "A takes no pull from B");
+    // A never asks B again.
+    assert!(a.store.removed_me_peers().unwrap().is_empty());
+
+    // A device A has never paired with (it thinks it has) is refused, but not told it was
+    // removed, so it keeps A.
+    let d = Device::new("D", &Mode::Lan).await;
+    d.sql(&format!("INSERT INTO peers(node_id, name, updated_at, device_id) VALUES('{a_id}', 'A', 1, 'x')"));
+    d.store.set_peer_addr(&a_id, &serde_json::to_string(&a.node.endpoint().addr()).unwrap()).unwrap();
+    let err = d.node.sync_peer(&a_id).await.unwrap_err();
+    assert!(!err.is::<super::RemovedUs>(), "{err:#}");
+    assert!(d.store.is_peer(&a_id).unwrap());
+
+    for dev in [&a, &b, &c, &d] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// A removes B while B can't hear it (offline; here, A doesn't poke). A refuses B from then
+/// on, on a connection that was already open too, and B finds out at its own next sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_removed_device_hears_at_its_next_sync() {
+    let (mut a, b) = (Device::new("A", &Mode::Lan).await, Device::new("B", &Mode::Lan).await);
+    // Fetch by hand only: a sync would otherwise bring the files along.
+    crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_NEVER).unwrap();
+    b.pair_with(&a).await;
+    let (before, book) = (a.add_book(&random_bytes(64 * 1024)), a.add_book(&random_bytes(64 * 1024)));
+    settle(&[&a, &b]).await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    b.node.fetch_blob(&before).await.unwrap();
+
+    // A sync connection from B to A, open when A removes B.
+    let conn = b.node.connect_peer(&a_id).await.unwrap();
+    let pull = SyncRequest::Pull { since: 0, kinds: b.store.enabled_kinds().unwrap(), limit: 10 };
+    let _: SyncResponse = super::request(&conn, &pull).await.unwrap();
+
+    a.store.remove_peer(&b_id).unwrap();
+    assert!(super::request::<_, SyncResponse>(&conn, &pull).await.is_err());
+    assert!(super::removed_us(&conn).await, "the open connection is told B was removed");
+    assert!(b.node.fetch_blob(&book).await.is_err(), "A serves B no files");
+    assert!(!b.book_path(&book).exists());
+    assert!(a.store.apply_page(&b_id, &empty_page()).is_err(), "A takes no pull from B");
+    assert!(b.store.is_peer(&a_id).unwrap(), "B hasn't heard yet");
+    assert!(!a.store.has_peers().unwrap(), "A has no one left to sync with");
+    assert!(a.store.has_any_pairing().unwrap(), "but still starts its node, to tell B when B dials");
+
+    // A restarts before B dials it again (at A's new address): still removed.
+    a.restart(&Mode::Lan).await;
+    b.store.set_peer_addr(&a_id, &serde_json::to_string(&a.node.endpoint().addr()).unwrap()).unwrap();
+    let report = b.node.sync_all().await.unwrap();
+    assert_eq!(report.removed_by, ["A"], "{report:?}");
+    assert_eq!(report.peers_failed, 0, "{report:?}");
+    assert!(b.listed().is_empty());
+    let again = b.node.sync_all().await.unwrap();
+    assert!(again.removed_by.is_empty() && again.peers_failed == 0 && again.peers_ok == 0, "{again:?}");
+    assert!(a.one::<i64>(&format!("SELECT removed_by_me FROM peer_state WHERE node_id='{b_id}'")).unwrap() > 0);
+    assert!(b.removed_me(&a) > 0);
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// A removes B while B is away, so B doesn't hear; then B removes A too. B's poke to tell
+/// A is refused (A removed B), which is no news: B, the poker, marks nothing. Neither asks
+/// the other again, and C keeps syncing with both.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_mutual_removal_is_quiet() {
+    let (a, b, c) = three_paired().await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    a.store.remove_peer(&b_id).unwrap();
+    b.store.remove_peer(&a_id).unwrap();
+    // What `remove` does in the background, awaited.
+    assert!(b.node.poke(&a_id).await.is_err(), "A refuses B");
+    assert_eq!(b.removed_me(&a), 0, "the refused poker marks nothing");
+    assert!(a.node.poke(&b_id).await.is_err(), "B refuses A");
+    assert_eq!(a.removed_me(&b), 0, "the refused poker marks nothing");
+
+    // Had A heard from B first, it would hold both marks for B: still never asked again.
+    a.store.mark_removed_me(&b_id).unwrap();
+    assert!(!a.store.trusts(&b_id).unwrap() && !b.store.trusts(&a_id).unwrap());
+    assert!(a.store.removed_me_peers().unwrap().is_empty(), "A never asks a device it removed");
+    for d in [&a, &b] {
+        let report = d.node.sync_all().await.unwrap();
+        assert!(report.removed_by.is_empty() && report.peers_failed == 0 && report.peers_ok == 1, "{report:?}");
+        assert_eq!(d.listed(), ["C"]);
+    }
+
+    assert_eq!(c.listed(), ["A", "B"]);
+    add_feed(&c, "fc", "From C", 10);
+    a.sync().await;
+    b.sync().await;
+    assert_eq!(a.feed_title("fc").as_deref(), Some("From C"));
+    assert_eq!(b.feed_title("fc").as_deref(), Some("From C"));
+
+    for dev in [&a, &b, &c] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// A and B removed each other. Pairing again by ticket (A, a remover, joining B's) clears
+/// every flag on both sides, and they sync directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_mutual_removal_then_pairing_again_restores_both() {
+    let (a, b) = (Device::new("A", &Mode::Lan).await, Device::new("B", &Mode::Lan).await);
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let a_id = a.node.id();
+    a.remove(&b);
+    eventually("B drops A", || !b.store.is_peer(&a_id).unwrap()).await;
+    b.remove(&a);
+    assert!(a.removed_by_me(&b) > 0 && b.removed_me(&a) > 0 && b.removed_by_me(&a) > 0);
+
+    let (mut a_events, mut b_events) = (a.node.sync_events(), b.node.sync_events());
+    a.pair_with(&b).await;
+    eventually("B lists A", || b.store.is_peer(&a_id).unwrap()).await;
+    tokio::join!(assert_not_told_removed(&mut a_events, 2), assert_not_told_removed(&mut b_events, 2));
+    assert_paired_again(&a, &b).await;
+    add_feed(&a, "fa", "From A", 10);
+    b.node.sync_peer(&a_id).await.unwrap();
+    assert_eq!(b.feed_title("fa").as_deref(), Some("From A"));
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// A removes B while B is in the middle of a round: B is told once. B's round hears it;
+/// A's poke arrives during the round (held open here by holding B's sync lock around its
+/// pull from A), doesn't list A again, and the pull it queues is dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_remove_during_a_round_is_told_once() {
+    let (a, b) = (Device::new("A", &Mode::Lan).await, Device::new("B", &Mode::Lan).await);
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    let mut b_events = b.node.sync_events();
+    a.store.remove_peer(&b_id).unwrap();
+    let seq = {
+        let _round = b.node.sync_lock.lock().await;
+        let err = b.node.sync_peer(&a_id).await.unwrap_err();
+        assert!(err.is::<super::RemovedUs>(), "{err:#}");
+        let seq = peer_seq(&b, &a_id);
+        a.node.poke(&b_id).await.unwrap();
+        assert!(b.removed_me(&a) > 0, "A's poke doesn't clear the mark");
+        seq
+    };
+    assert_not_told_removed(&mut b_events, 2).await;
+    assert!(b.removed_me(&a) > 0 && !b.store.is_peer(&a_id).unwrap());
+    assert_eq!(peer_seq(&b, &a_id), seq, "A's record isn't logged again");
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// B's only peer was A, and A removed it while B was away. B still has someone to ask (it
+/// trusts A), is told once, then its rounds are quiet. A late poke from A neither lists A
+/// again nor says it twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_device_whose_only_peer_removed_it() {
+    let (a, b) = (Device::new("A", &Mode::Lan).await, Device::new("B", &Mode::Lan).await);
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    a.store.remove_peer(&b_id).unwrap();
+
+    let report = b.node.sync_all().await.unwrap();
+    assert_eq!(report.removed_by, ["A"], "{report:?}");
+    assert!(b.store.has_peers().unwrap());
+    let again = b.node.sync_all().await.unwrap();
+    assert!(again.removed_by.is_empty() && again.peers_ok == 0 && again.peers_failed == 0, "{again:?}");
+    assert!(b.listed().is_empty());
+
+    let (mark, seq) = (b.removed_me(&a), peer_seq(&b, &a_id));
+    assert!(b.node.queued_pull(&a_id, super::PullReason::Poke).await.is_none(), "a pull from A is dropped");
+    let mut b_events = b.node.sync_events();
+    a.node.poke(&b_id).await.unwrap();
+    assert_not_told_removed(&mut b_events, 2).await;
+    assert_eq!(b.removed_me(&a), mark);
+    assert_eq!(peer_seq(&b, &a_id), seq, "A's record isn't logged again");
+    assert!(b.listed().is_empty());
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// A removed B; then C, on an older version, revokes B for everyone and goes away. E, paired
+/// with A, hears of that revocation through A: A passes the tombstone on, though it no
+/// longer passes on B's live record.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_an_older_versions_revocation_passes_through_a_remover() {
+    let (a, b, c) = three_paired().await;
+    let (a_id, b_id, c_id) = (a.node.id(), b.node.id(), c.node.id());
+    let e = Device::new("E", &Mode::Lan).await;
+    e.pair_with(&a).await;
+    assert!(e.store.trusts(&b_id).unwrap());
+    a.remove(&b);
+    eventually("B drops A", || !b.store.is_peer(&a_id).unwrap()).await;
+
+    c.store.revoke_peer(&b_id).unwrap();
+    a.node.sync_peer(&c_id).await.unwrap();
+    assert_eq!(a.one::<i64>(&format!("SELECT deleted FROM peers WHERE node_id='{b_id}'")), Some(1));
+    c.node.shutdown().await;
+    e.node.sync_peer(&a_id).await.unwrap();
+    assert!(!e.store.trusts(&b_id).unwrap(), "E hears of the revocation through A");
+
+    for dev in [&a, &b, &e] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// Sync now asks a device that removed this one again, but gives one that doesn't answer
+/// only `RECHECK_CONNECT_TIMEOUT`, not the full connect timeout.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_sync_now_waits_briefly_for_a_silent_remover() {
+    let (a, b) = (Device::new("A", &Mode::Lan).await, Device::new("B", &Mode::Lan).await);
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let a_id = a.node.id();
+    a.store.remove_peer(&b.node.id()).unwrap();
+    assert_eq!(b.node.sync_all().await.unwrap().removed_by, ["A"]);
+
+    // A goes quiet: B's address for it now leads to a socket that never answers.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr =
+        iroh::EndpointAddr::from_parts(a.node.endpoint().id(), [iroh::TransportAddr::Ip(silent.local_addr().unwrap())]);
+    a.node.shutdown().await;
+    b.store.set_peer_addr(&a_id, &serde_json::to_string(&addr).unwrap()).unwrap();
+    let started = std::time::Instant::now();
+    let report = b.node.sync_all().await.unwrap();
+    let took = started.elapsed();
+    assert!(took >= std::time::Duration::from_secs(4) && took < std::time::Duration::from_secs(10), "{took:?}");
+    assert!(report.removed_by.is_empty() && report.peers_failed == 0, "{report:?}");
+    assert!(b.removed_me(&a) > 0);
+
+    b.node.shutdown().await;
+}
+
+/// After A removed B: pairing B with another device leaves A off B's list (that pairing
+/// says nothing about A), and pairing A and B again restores both, directly. A device that
+/// pulled from B meanwhile gets A's record then.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_pairing_again_undoes_a_remove() {
+    let (a, b, c) = three_paired().await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    a.remove(&b);
+    eventually("B drops A", || !b.store.is_peer(&a_id).unwrap()).await;
+
+    let e = Device::new("E", &Mode::Lan).await;
+    e.pair_with(&b).await;
+    assert!(!b.store.is_peer(&a_id).unwrap() && b.removed_me(&a) > 0, "A stays off B's list");
+    let has_a = |d: &Device| d.one::<i64>(&format!("SELECT COUNT(*) FROM peers WHERE node_id='{a_id}'")) == Some(1);
+    e.node.sync_peer(&b_id).await.unwrap();
+    assert!(!has_a(&e), "B doesn't vouch for A meanwhile");
+
+    let (mut a_events, mut b_events) = (a.node.sync_events(), b.node.sync_events());
+    b.pair_with(&a).await;
+    assert!(a.store.is_peer(&b_id).unwrap() && a.store.trusts(&b_id).unwrap());
+    assert!(b.store.is_peer(&a_id).unwrap() && b.store.trusts(&a_id).unwrap());
+    add_feed(&a, "fa", "From A", 10);
+    b.node.sync_peer(&a_id).await.unwrap();
+    assert_eq!(b.feed_title("fa").as_deref(), Some("From A"));
+    add_feed(&b, "fb", "From B", 11);
+    a.node.sync_peer(&b_id).await.unwrap();
+    assert_eq!(a.feed_title("fb").as_deref(), Some("From B"));
+    let report = b.node.sync_all().await.unwrap();
+    assert!(report.removed_by.is_empty() && report.peers_failed == 0, "{report:?}");
+    tokio::join!(assert_not_told_removed(&mut a_events, 2), assert_not_told_removed(&mut b_events, 2));
+    e.node.sync_peer(&b_id).await.unwrap();
+    assert!(has_a(&e), "pairing again re-logs A's record on B");
+    assert_paired_again(&a, &b).await;
+
+    for dev in [&a, &b, &c, &e] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// Whether `d` has any record of the device `of`.
+fn knows(d: &Device, of: &Device) -> bool {
+    d.one::<i64>(&format!("SELECT COUNT(*) FROM peers WHERE node_id='{}'", of.node.id())) == Some(1)
+}
+
+/// A removed B. A device that pairs with A afterwards doesn't inherit B, which would never
+/// hear of it and refuse it; nor does one that pairs with B inherit A. Once A and B pair
+/// again, each passes the other on.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_new_device_does_not_inherit_a_removed_one() {
+    let mode = Mode::Lan;
+    let (a, b) = (Device::new("A", &mode).await, Device::new("B", &mode).await);
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    a.remove(&b);
+    eventually("B drops A", || !b.store.is_peer(&a_id).unwrap()).await;
+
+    let (d, e) = (Device::new("D", &mode).await, Device::new("E", &mode).await);
+    d.pair_with(&a).await;
+    e.pair_with(&b).await;
+    d.sync().await;
+    e.sync().await;
+    assert_eq!(d.listed(), ["A"]);
+    assert_eq!(e.listed(), ["B"]);
+    assert!(!knows(&d, &b) && !knows(&e, &a));
+
+    // Pairing A and B again: D and E, which pulled past those records, get them now (and
+    // each other, which A and B now pass on).
+    b.pair_with(&a).await;
+    a.node.sync_peer(&b_id).await.unwrap();
+    // Only from A and B: D may already list E before E has heard of D.
+    d.node.sync_peer(&a_id).await.unwrap();
+    e.node.sync_peer(&b_id).await.unwrap();
+    assert_eq!(d.listed(), ["A", "B", "E"]);
+    assert_eq!(e.listed(), ["A", "B", "D"]);
+    d.node.sync_peer(&b_id).await.unwrap();
+    e.node.sync_peer(&a_id).await.unwrap();
+
+    for dev in [&a, &b, &d, &e] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// A removed B, then D pairs with A. D doesn't get B from A, but C (paired with both) passes
+/// each of B and D on to the other, and they sync directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_device_paired_after_a_remove_meets_it_through_others() {
+    let (a, b, c) = three_paired().await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    a.remove(&b);
+    eventually("B drops A", || !b.store.is_peer(&a_id).unwrap()).await;
+
+    let d = Device::new("D", &Mode::Lan).await;
+    d.pair_with(&a).await;
+    assert_eq!(d.listed(), ["A", "C"]);
+    assert!(!knows(&d, &b));
+
+    // C hears of D from A, B from C; D hears of B from C, and dials it the round after.
+    c.sync().await;
+    b.sync().await;
+    d.sync().await;
+    d.sync().await;
+    assert_eq!(d.listed(), ["A", "B", "C"]);
+    assert_eq!(b.listed(), ["C", "D"]);
+    let d_id = d.node.id();
+    d.node.sync_peer(&b_id).await.unwrap();
+    b.node.sync_peer(&d_id).await.unwrap();
+    assert!(!a.store.is_peer(&b_id).unwrap() && !b.store.is_peer(&a_id).unwrap());
+
+    for dev in [&a, &b, &c, &d] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// B holds a stale "A removed me" mark, so it doesn't pass A on, and E pairs with B
+/// meanwhile. A pulling from B clears the mark and logs A's record again, so E gets it.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_healed_mark_passes_the_peer_on_again() {
+    let mode = Mode::Lan;
+    let (a, b) = (Device::new("A", &mode).await, Device::new("B", &mode).await);
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let b_id = b.node.id();
+    b.store.mark_removed_me(&a.node.id()).unwrap();
+
+    let e = Device::new("E", &mode).await;
+    e.pair_with(&b).await;
+    assert!(!knows(&e, &a));
+    a.node.sync_peer(&b_id).await.unwrap();
+    assert!(b.store.is_peer(&a.node.id()).unwrap(), "A pulling cleared the mark");
+    e.node.sync_peer(&b_id).await.unwrap();
+    assert!(knows(&e, &a));
+
+    // The same when B's own Sync now asks A again and A answers.
+    b.store.mark_removed_me(&a.node.id()).unwrap();
+    let f = Device::new("F", &mode).await;
+    f.pair_with(&b).await;
+    assert!(!knows(&f, &a));
+    let report = b.node.sync_all().await.unwrap();
+    assert!(report.removed_by.is_empty() && report.peers_failed == 0, "{report:?}");
+    assert!(b.store.is_peer(&a.node.id()).unwrap(), "Sync now cleared the mark");
+    f.node.sync_peer(&b_id).await.unwrap();
+    assert!(knows(&f, &a));
+
+    for dev in [&a, &b, &e, &f] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// A pull a peer queued, for a device removed here since: dropped without a word.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_pull_queued_for_a_removed_device_is_dropped() {
+    let (a, b) = (Device::new("A", &Mode::Lan).await, Device::new("B", &Mode::Lan).await);
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let b_id = b.node.id();
+    a.store.remove_peer(&b_id).unwrap();
+    assert!(a.node.queued_pull(&b_id, super::PullReason::Poke).await.is_none());
+    let last_error = || a.one::<String>(&format!("SELECT last_error FROM peer_state WHERE node_id='{b_id}'"));
+    assert_eq!(last_error().as_deref(), Some(""));
+    assert!(a.store.remove_peer("no-such-device").is_err());
+    assert!(a.node.remove_peer("no-such-device").is_err());
+
+    // Pairing again clears an old error along with the flag.
+    a.sql(&format!("UPDATE peer_state SET last_error='timed out connecting' WHERE node_id='{b_id}'"));
+    a.store.add_peer_at(&b_id, "B", None).unwrap();
+    assert_eq!(last_error().as_deref(), Some(""));
+    assert_eq!(a.removed_by_me(&b), 0);
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// The host of a pairing queues a pull from the joiner, which may not have stored the
+/// pairing yet. If the joiner had removed the host, it still says so: that answer is stale,
+/// so the pull tries once more and never says "removed". Called directly, so the joiner
+/// is deterministically behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_pairing_pull_never_says_removed() {
+    let (a, b) = (Device::new("A", &Mode::Lan).await, Device::new("B", &Mode::Lan).await);
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    a.store.remove_peer(&b_id).unwrap();
+
+    // B hosts a re-pair that A (the joiner) hasn't stored at all.
+    b.store.add_peer_at(&a_id, "A", None).unwrap();
+    let report = b.node.queued_pull(&a_id, super::PullReason::Paired).await.unwrap();
+    assert!(report.removed_by.is_empty() && report.peers_failed == 1, "{report:?}");
+    assert_eq!(b.removed_me(&a), 0);
+    assert!(b.store.is_peer(&a_id).unwrap());
+
+    // A stores it while B's pull waits to try again.
+    let a_store = a.store.clone();
+    let b_id2 = b_id.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        a_store.add_peer_at(&b_id2, "B", None).unwrap();
+    });
+    let report = b.node.queued_pull(&a_id, super::PullReason::Paired).await.unwrap();
+    assert!(report.removed_by.is_empty() && report.peers_ok == 1, "{report:?}");
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// A removed B, then joins B's ticket. B (the host) may pull from A before A has stored the
+/// pairing; nobody is told "removed", and both list each other.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_the_remover_can_pair_again_by_ticket() {
+    let (a, b) = (Device::new("A", &Mode::Lan).await, Device::new("B", &Mode::Lan).await);
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    a.remove(&b);
+    eventually("B drops A", || !b.store.is_peer(&a_id).unwrap()).await;
+
+    let (mut a_events, mut b_events) = (a.node.sync_events(), b.node.sync_events());
+    a.pair_with(&b).await;
+    assert!(a.store.is_peer(&b_id).unwrap());
+    eventually("B lists A", || b.store.is_peer(&a_id).unwrap()).await;
+    tokio::join!(assert_not_told_removed(&mut a_events, 3), assert_not_told_removed(&mut b_events, 3));
+    assert_paired_again(&a, &b).await;
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
+    }
+}
+
+/// A pull a peer started reports right away, though the book it brought is still
+/// downloading, and the queue moves on to the next pull meanwhile. The download reports
+/// on its own. Downloads run one pass at a time: asking again while one runs gets exactly
+/// one more pass. (The download is held up by holding its lock.)
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_pull_reports_do_not_wait_for_downloads() {
+    let (a, b) = (Device::new("A", &Mode::Lan).await, Device::new("B", &Mode::Lan).await);
+    crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_NEVER).unwrap();
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_AUTO).unwrap();
+
+    use std::sync::atomic::Ordering::SeqCst;
+    let passes = || b.node.test_download_passes.load(SeqCst);
+    eventually("no download pass running", || !b.node.downloading.load(SeqCst)).await;
+    let base = passes();
+    let bytes = random_bytes(64 * 1024);
+    let lock = b.node.downloads.lock().unwrap().entry(sha(&bytes)).or_default().clone();
+    let held = lock.lock().await;
+    let mut b_events = b.node.sync_events();
+    let book = a.add_book(&bytes);
+    a.sync().await;
+    let first = next_report(&mut b_events, "B pulls the book", |r| r.pulled > 0).await;
+    assert_eq!(first.downloaded, 0, "{first:?}");
+    eventually("a download pass starts", || passes() == base + 1).await;
+    add_feed(&a, "fa", "From A", crate::db::now_ms());
+    a.sync().await;
+    next_report(&mut b_events, "B pulls again, its download still waiting", |r| r.pulled > 0).await;
+    assert!(!b.is_local(&book));
+    b.node.fetch_in_background();
+
+    drop(held);
+    let fetched = next_report(&mut b_events, "B downloads", |r| r.downloaded > 0).await;
+    assert_eq!((fetched.pulled, fetched.downloaded), (0, 1), "{fetched:?}");
+    assert!(b.is_local(&book));
+    assert_eq!(b.feed_title("fa").as_deref(), Some("From A"));
+    eventually("downloads done", || !b.node.downloading.load(SeqCst)).await;
+    assert_eq!(passes(), base + 2, "three asks while one pass ran: one more pass, not two");
 
     for dev in [&a, &b] {
         dev.node.shutdown().await;
@@ -509,7 +1160,7 @@ async fn lan_book_and_progress_arrive_when_the_user_syncs_and_not_before() {
     let mut b_synced = b.node.sync_events();
     b.pair_with(&a).await;
     assert_eq!(progress(&b, &id), Some(0.25), "metadata and progress arrive with pairing");
-    let fetched = tokio::time::timeout(std::time::Duration::from_secs(20), b_synced.recv()).await.unwrap().unwrap();
+    let fetched = next_report(&mut b_synced, "the file", |r| r.downloaded > 0).await;
     assert_eq!(fetched.downloaded, 1, "{fetched:?}");
     assert_eq!(std::fs::read(b.book_path(&id)).unwrap(), bytes, "the file came after pairing");
     assert!(b.is_local(&id));
@@ -662,6 +1313,45 @@ async fn mdns_code_pairing_cancelled_on_either_side_or_closed_adds_no_peer() {
     assert!(!b.node.store().is_peer(&a.node.id()).unwrap());
     for d in [&a, &b] {
         d.node.shutdown().await;
+    }
+}
+
+/// A removed B; later they pair again by code, B hosting. Each is offered in the other's
+/// "Nearby" again, pairing restores both sides, and nobody is told "removed".
+#[tokio::test(flavor = "multi_thread")]
+async fn mdns_code_pairing_again_after_a_remove() {
+    let a = Device::new("Desk", &Mode::Mdns).await;
+    let b = Device::new("Phone", &Mode::Mdns).await;
+    b.pair_with(&a).await;
+    settle(&[&a, &b]).await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    a.remove(&b);
+    eventually("B drops A", || !b.store.is_peer(&a_id).unwrap()).await;
+
+    // A dialed B to tell it. For 10 s after a dial, iroh's mDNS lookup hands B's changed
+    // advertisement to that lookup instead of to "Nearby", and repeats of it after that are
+    // quiet, so B opening "Pair a device" within that window wouldn't show on A until it
+    // reopens. Wait it out.
+    tokio::time::sleep(std::time::Duration::from_secs(11)).await;
+    let (mut a_synced, mut b_synced) = (a.node.sync_events(), b.node.sync_events());
+    let mut b_pairing = b.node.pair_events();
+    b.node.set_pairing_open(true).unwrap();
+    wait_nearby(&a, &b, true).await;
+    let joiner = a.node.pair_nearby(&b_id).await.unwrap();
+    let PairEvent::Code { session, .. } = next_event(&mut b_pairing).await else { panic!() };
+    assert!(b.node.decide_pairing(session, true));
+    assert!(a.node.decide_pairing(joiner.session, true));
+    let PairEvent::Done { error, .. } = next_event(&mut b_pairing).await else { panic!() };
+    assert_eq!(error, None);
+
+    eventually("A lists B", || a.store.is_peer(&b_id).unwrap()).await;
+    eventually("B lists A", || b.store.is_peer(&a_id).unwrap()).await;
+    tokio::join!(assert_not_told_removed(&mut a_synced, 3), assert_not_told_removed(&mut b_synced, 3));
+    b.node.set_pairing_open(false).unwrap();
+    assert_paired_again(&a, &b).await;
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
     }
 }
 
@@ -848,7 +1538,10 @@ async fn lan_blob_download_policy() {
     assert_eq!(b.node.download_missing().await, 0, "on_open waits for the book to be opened");
     assert!(!b.is_local(&id));
     crate::db::meta_set(&b.db.lock().unwrap(), "download_policy", scope::DOWNLOAD_AUTO).unwrap();
-    assert_eq!(b.node.download_missing().await, 1);
+    // Two at once (a pull's downloads overlapping another's): the book is fetched and
+    // counted once.
+    let (x, y) = tokio::join!(b.node.download_missing(), b.node.download_missing());
+    assert_eq!(x + y, 1);
     assert!(b.is_local(&id));
     assert_eq!(b.node.download_missing().await, 0, "nothing left");
 
