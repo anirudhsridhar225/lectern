@@ -142,7 +142,7 @@ const FAKE_CORE = String.raw`(() => {
 
 // --- Chromium + CDP ------------------------------------------------------------------
 const port = 9336;
-const chrome = spawn("chromium", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "dv-"))}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+const chrome = spawn(process.env.LECTERN_E2E_CHROMIUM || "chromium", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "dv-"))}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
 // A failed step throws out of the script: don't leave Chrome holding the port for the next run.
 process.on("exit", () => chrome.kill());
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(1));

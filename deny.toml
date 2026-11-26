@@ -1,6 +1,7 @@
 # cargo-deny: advisories, licenses, banned/duplicate crates, crate sources.
 # Run locally with `cargo deny check` (or `mise x cargo-deny -- cargo deny check`);
-# CI runs it in .github/workflows/audit.yml.
+# CI: bans, licenses and sources on every PR (.github/workflows/security.yml,
+# deps-policy); advisories weekly and on dependency changes (audit.yml).
 # Docs: https://embarkstudios.github.io/cargo-deny/
 
 [graph]

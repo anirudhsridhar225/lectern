@@ -24,7 +24,7 @@ const REDIRECT = `http://127.0.0.1:${app.address().port}/callback`;
 
 // --- Chromium + CDP ------------------------------------------------------------
 const port = 9333;
-const chrome = spawn("chromium", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "pk-"))}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+const chrome = spawn(process.env.LECTERN_E2E_CHROMIUM || "chromium", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "pk-"))}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
 let targets;
 for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); break; } catch { await sleep(200); } }
 const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);

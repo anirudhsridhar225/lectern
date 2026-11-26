@@ -5,12 +5,18 @@ the way a real user's browser does (cookies, `Sec-Fetch-*`/`Origin` headers,
 WebAuthn). They catch problems the in-process Rust tests can't, such as a
 browser rejecting a form post.
 
-Needs: the dev stack and server running (`mise run db:up`, `mise run dev:server`),
-`chromium` on PATH, Node 22+.
+`run.sh` runs all three, the server ones against a server built from the
+checkout on a free port. It is what `scripts/pipeline.sh` (pre-push) and the `browser` job in
+`.github/workflows/e2e.yml` both call. It needs the dev stack (`mise run db:up`)
+and the client build (`pnpm -C apps/client build`), not a running server.
 
 ```sh
-mise run test:browser       # or: node scripts/e2e/hosted-pages.mjs && node scripts/e2e/passkeys.mjs
+scripts/e2e/run.sh          # all three, own server
+mise run test:browser       # hosted-pages + passkeys against a running dev server
 ```
+
+Needs `chromium` on PATH (or `LECTERN_E2E_CHROMIUM=<browser binary>`; CI uses
+`google-chrome`) and Node 22+. Screenshots go to `LECTERN_E2E_SHOTS` if set.
 
 - `hosted-pages.mjs`: sign-up + email confirmation (via Mailpit), app sign-in
   redirect, consent / switch account / cancel, wrong password, forgot + reset,

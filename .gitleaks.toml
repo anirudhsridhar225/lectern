@@ -1,0 +1,16 @@
+# gitleaks config for the `secrets` job in .github/workflows/security.yml.
+# Default rules, plus allowlists for verified false positives only. Each entry
+# says why it is not a secret; never allowlist a real one (rotate it instead).
+[extend]
+useDefault = true
+
+[[allowlists]]
+# Throwaway keys generated for the mock OpenID / Sign in with Apple providers in
+# crates/server/tests (see crates/server/tests/fixtures/README.md). Not used
+# outside the tests.
+description = "server test fixture keys"
+targetRules = ["private-key"]
+paths = [
+  '''^crates/server/tests/fixtures/apple_key\.p8$''',
+  '''^crates/server/tests/fixtures/oidc_rsa\.pem$''',
+]

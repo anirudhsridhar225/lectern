@@ -24,7 +24,7 @@ const REDIRECT = `http://127.0.0.1:${app.address().port}/callback`;
 
 // --- Chromium + CDP ------------------------------------------------------------
 const port = 9334;
-const chrome = spawn("chromium", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "pk-"))}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+const chrome = spawn(process.env.LECTERN_E2E_CHROMIUM || "chromium", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "pk-"))}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
 let targets;
 for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); break; } catch { await sleep(200); } }
 const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
@@ -148,7 +148,10 @@ for (const p of ["/login", "/signup", "/forgot"]) {
   check(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), `${p} fits a 360px screen`);
 }
 const shot = await cdp("Page.captureScreenshot", { format: "png" });
-(await import("node:fs")).writeFileSync(join(tmpdir(), "lectern-login-mobile.png"), Buffer.from(shot.data, "base64"));
+const shotsDir = process.env.LECTERN_E2E_SHOTS ?? tmpdir();
+const fs = await import("node:fs");
+fs.mkdirSync(shotsDir, { recursive: true });
+fs.writeFileSync(join(shotsDir, "lectern-login-mobile.png"), Buffer.from(shot.data, "base64"));
 
 ws.close(); chrome.kill(); app.close();
 console.log(failures ? `\n${failures} FAILED` : "\nall browser form checks passed");
