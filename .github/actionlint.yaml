@@ -1,0 +1,6 @@
+# actionlint configuration (https://github.com/rhysd/actionlint/blob/main/docs/config.md).
+self-hosted-runner:
+  # Not self-hosted: GitHub-hosted labels that actionlint's built-in list doesn't know yet.
+  # xcode-27 is the macOS 27 + Xcode 27 image (public preview) used by release.yml.
+  labels:
+    - xcode-27
