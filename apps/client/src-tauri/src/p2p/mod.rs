@@ -130,7 +130,10 @@ impl Node {
         }
         let router = Router::builder(endpoint)
             .accept(ALPN_SYNC, SyncHandler { store: store.clone(), pulls: pulls.clone() })
-            .accept(ALPN_PAIR, PairHandler { store: store.clone(), invites: invites.clone(), pulls })
+            .accept(
+                ALPN_PAIR,
+                PairHandler { store: store.clone(), invites: invites.clone(), pulls, code: code.clone() },
+            )
             .accept(ALPN_PAIR_CODE, CodePairHandler(code.clone()))
             .accept(ALPN_BLOB, blob::BlobHandler { store: store.clone() })
             .spawn();
@@ -524,6 +527,8 @@ struct PairHandler {
     store: Arc<Store>,
     invites: Invites,
     pulls: PullQueue,
+    /// Tells the UI a key was used (see `PairEvent::Joined`).
+    code: Arc<CodePairing>,
 }
 
 impl fmt::Debug for PairHandler {
@@ -546,10 +551,15 @@ impl PairHandler {
         // Only trust addresses that belong to the authenticated remote.
         let addr = serde_json::from_value::<EndpointAddr>(req.addr).ok().filter(|a| a.id == remote);
         let addr = addr.as_ref().map(serde_json::to_string).transpose()?;
-        self.store.add_peer_at(&id, req.name.trim(), addr.as_deref())?;
+        let name = req.name.trim();
+        self.store.add_peer_at(&id, name, addr.as_deref())?;
         self.pulls.push(id);
         self.pulls.announce();
-        Ok(PairResponse::Ok { name: self.store.device_name()? })
+        let response = PairResponse::Ok { name: self.store.device_name()? };
+        // Its own event, not a change in the peer count: a device that kept its key through
+        // a reinstall pairs again without adding a peer.
+        self.code.emit(PairEvent::Joined { name: name.to_string() });
+        Ok(response)
     }
 }
 

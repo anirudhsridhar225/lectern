@@ -338,8 +338,16 @@ async fn lan_tickets_are_single_use_and_strangers_are_refused() {
     let a = Device::new("A", &Mode::Lan).await;
     let b = Device::new("B", &Mode::Lan).await;
     let c = Device::new("C", &Mode::Lan).await;
+    let mut a_events = a.node.pair_events();
     let ticket = a.node.create_invite().unwrap().ticket;
     b.node.pair(&ticket).await.unwrap();
+    // The host hears about it: "Pair a device" closes on a key as it does on a code.
+    assert_eq!(next_event(&mut a_events).await, PairEvent::Joined { name: "B".into() });
+    // Pairing again (a reinstall that kept its key) adds no peer but still says so.
+    let peers = a.node.store().peers(&a.node.id()).unwrap().len();
+    b.node.pair(&a.node.create_invite().unwrap().ticket).await.unwrap();
+    assert_eq!(next_event(&mut a_events).await, PairEvent::Joined { name: "B".into() });
+    assert_eq!(a.node.store().peers(&a.node.id()).unwrap().len(), peers);
     let err = c.node.pair(&ticket).await.unwrap_err();
     assert!(format!("{err:#}").contains("already used"), "{err:#}");
     assert!(c.node.pair("garbage").await.is_err());

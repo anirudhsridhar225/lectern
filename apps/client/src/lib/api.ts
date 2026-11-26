@@ -172,7 +172,9 @@ export interface CodeSession {
 export type PairEvent =
   /** Ask the user whether `code` matches the other device (host: someone picked this device). */
   | { type: "code"; session: number; name: string; code: string; host: boolean }
-  | { type: "done"; session: number; name: string; error: string | null };
+  | { type: "done"; session: number; name: string; error: string | null }
+  /** `name` paired with this device using its pairing key (QR code or pasted). */
+  | { type: "joined"; name: string };
 
 export function onPairEvent(fn: (e: PairEvent) => void): Promise<UnlistenFn> {
   return listen<PairEvent>("p2p-pair", (e) => fn(e.payload));

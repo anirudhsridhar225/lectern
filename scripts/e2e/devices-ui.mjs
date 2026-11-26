@@ -51,9 +51,18 @@ const FAKE_CORE = String.raw`(() => {
               added_at: 1, cover: "", progress: 0.4, location: "", last_opened: 2, local: true, scope: "synced" }],
   };
   const calls = []; window.__calls = calls; window.__core = s;
-  // A second device joins while the pairing code is showing.
-  window.__joinFromOtherDevice = () => s.peers.push(
-    { node_id: "n-phone", name: "Pixel 9", added_at: Date.now(), last_seen: Date.now(), last_error: "" });
+  // A second device joins with the pairing key: the core adds it and says so, then (like
+  // commands.rs) sends p2p-synced so the UI reloads.
+  const joined = (name) => {
+    window.__emit("p2p-pair", { type: "joined", name });
+    window.__emit("p2p-synced", { pulled: 0, peers_ok: 0, peers_failed: 0, downloaded: 0 });
+  };
+  window.__joinFromOtherDevice = () => {
+    s.peers.push({ node_id: "n-phone", name: "Pixel 9", added_at: Date.now(), last_seen: Date.now(), last_error: "" });
+    joined("Pixel 9");
+  };
+  // The same device pairs again (a reinstall that kept its key): no new peer, same events.
+  window.__rejoin = () => joined("Pixel 9");
   // Code pairing (lectern/pair-code/1): a device nearby with "Pair a device" open.
   s.nearby = [{ node_id: "n-tablet", name: "Galaxy Tab" }];
   s.pairingOpen = false; s.decisions = [];
@@ -130,6 +139,9 @@ const FAKE_CORE = String.raw`(() => {
 // --- Chromium + CDP ------------------------------------------------------------------
 const port = 9336;
 const chrome = spawn("chromium", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "dv-"))}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+// A failed step throws out of the script: don't leave Chrome holding the port for the next run.
+process.on("exit", () => chrome.kill());
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(1));
 let targets;
 for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); break; } catch { await sleep(200); } }
 const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
@@ -174,6 +186,19 @@ const shot = async (name) => {
 };
 const viewport = (width, height, mobile = false) =>
   cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+const engaged = () => evaluate(`(() => { const d = document.querySelector("[role=dialog]"); return !!d && d.classList.contains("dragging") && !!d.style.transform; })()`);
+// A one-finger drag from (x, y) by dy, in steps, as real touch events.
+const drag = async (x, y, dy, steps = 8) => {
+  await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  for (let i = 1; i <= steps; i++) {
+    await cdp("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + (dy * i) / steps }] });
+    await sleep(16);
+  }
+  await cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+};
+// The middle of the open sheet's title row (where a drag always moves the sheet).
+const grip = () => evaluate(`JSON.stringify((() => { const r = document.querySelector("[role=dialog] header h2").getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; })())`).then(JSON.parse);
+const sheetBox = () => evaluate(`JSON.stringify((() => { const d = document.querySelector("[role=dialog]"); if (!d) return null; const r = d.getBoundingClientRect(); return { top: r.top, height: r.height, expanded: d.classList.contains("expanded") }; })())`).then(JSON.parse);
 
 await cdp("Page.enable");
 await cdp("Runtime.enable");
@@ -218,6 +243,13 @@ check(same(await lastCall("p2p_pair_decide"), { session: 7, accept: false }), "m
 check(await until("document.querySelector('.qr')"), "mismatch returns to the QR code");
 await evaluate("window.__hostRequest()");
 await until(hasText("482 913"));
+// A key used meanwhile (by some other device) doesn't cut the comparison short, but the key
+// behind it is spent, so a fresh one is made for when the comparison ends.
+const invites = await evaluate("window.__calls.filter((c) => c.cmd === 'p2p_create_invite').length");
+await evaluate("window.__emit('p2p-pair', { type: 'joined', name: 'Old laptop' }); window.__emit('p2p-synced', { pulled: 0, peers_ok: 0, peers_failed: 0, downloaded: 0 })");
+check(await until(hasText("Paired with Old laptop")), "a key pairing during a code comparison still says so");
+check(await evaluate(hasText("482 913")), "and the comparison stays on screen");
+check(await until(`window.__calls.filter((c) => c.cmd === 'p2p_create_invite').length === ${invites} + 1`), "and the used key is replaced with a new one");
 await clickButton("Codes match");
 await evaluate("window.__pairDone(7, 'Galaxy Tab')");
 check(await until("!document.querySelector('.qr') && !" + hasText("482 913")), "dialog closes once both confirmed");
@@ -231,9 +263,18 @@ check(await until(hasText("Not paired with anything yet")), "a p2p-synced event 
 await clickButton("Pair a device");
 await until("document.querySelector('.qr svg[data-test=qr]')");
 await evaluate("window.__joinFromOtherDevice()");
-check(await until("!document.querySelector('.qr')", 6000), "dialog closes when the other device joins");
+check(await until("!document.querySelector('.qr')"), "dialog closes when the other device joins");
 check(await until(hasText("Paired with Pixel 9")), "toast names the device that joined");
 check(await until(hasText("Paired with 1 other device")), "summary counts paired devices");
+// Pairing again with a key adds no device; the sheet has to close on the event, not a count.
+await evaluate(`document.querySelectorAll(".toast button[aria-label=Dismiss]").forEach((b) => b.click())`);
+await until("!document.querySelector('.toast')");
+await clickButton("Pair a device");
+await until("document.querySelector('.qr svg[data-test=qr]')");
+await evaluate("window.__rejoin()");
+check(await until("!document.querySelector('.qr')"), "dialog closes when an already-paired device pairs again");
+check(await until(hasText("Paired with Pixel 9")), "and says it paired");
+check(await until("!document.querySelector('body > .layer')"), "no dialog layer is left behind in <body>");
 
 // Rename this device.
 await clickButton("Rename");
@@ -333,8 +374,35 @@ await openMenu();
 check(await until(hasText("Edit info")), "book menu offers Edit info");
 await clickButton("Edit info");
 check(await until("document.querySelector('[role=dialog] #edit-form input')?.value === 'A Field Guide'"), "Edit info opens a dialog for that book");
-await clickButton("", "[role=dialog] header");
-check(await until("!document.querySelector('[role=dialog]')"), "Edit info closes");
+// By name: the confirm above can still be fading out (dialogs share <body>, in opening order).
+const EDIT = `[role=dialog][aria-label="Edit info"]`;
+await clickButton("", `${EDIT} header`);
+check(await until(`!document.querySelector(${J(EDIT)})`), "Edit info closes");
+// Its parent {#if} drops the whole Dialog: the layer moved to <body> must go with it.
+check(await until("!document.querySelector('body > .layer')"), "Edit info leaves no layer behind in <body>");
+await openMenu();
+await until(hasText("Edit info"));
+await clickButton("Edit info");
+await until("document.querySelector('[role=dialog] #edit-form')");
+await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+check(await until("!document.querySelector('[role=dialog]') && !document.querySelector('body > .layer')"), "Edit info opens and closes again");
+
+// --- Desktop sidebar: sections on top, Settings at the bottom ---------------------------
+const side = await evaluate(`JSON.stringify((() => {
+  const a = document.querySelector("aside.sidebar");
+  const pos = (t) => { const b = [...a.querySelectorAll("button")].find((b) => b.innerText.trim().startsWith(t)); return b ? b.getBoundingClientRect().top : null; };
+  return { feeds: pos("Feeds"), library: pos("Library"), settings: pos("Settings"), subs: a.querySelector(".heading")?.getBoundingClientRect().top ?? null,
+           smart: ["All Articles", "Unread", "Starred"].filter((t) => [...a.querySelectorAll("button")].some((b) => b.innerText.trim().startsWith(t))),
+           height: a.getBoundingClientRect().height };
+})())`).then(JSON.parse);
+check(side.feeds !== null && side.library !== null && side.feeds < side.library && side.library < side.subs, `sidebar: Feeds, then Library, above Subscriptions (${J(side)})`);
+check(side.settings !== null && side.settings > side.height - 80, "sidebar: Settings sits at the bottom");
+check(side.smart.length === 0, `sidebar: no All Articles / Unread / Starred entries (${side.smart.join(", ")})`);
+await clickButton("Feeds", "aside");
+check(await until("document.querySelector('.seg.tabs')?.offsetParent != null"), "sidebar Feeds opens the feed list with its Unread / All / Starred tabs");
+await shot("04b-sidebar");
+await clickButton("Settings", "aside");
+await until(hasText("Pair a device"));
 
 // --- Phone width ------------------------------------------------------------------------
 await viewport(390, 844, true);
@@ -366,15 +434,18 @@ const sheetProblems = (parts) => evaluate(`(() => {
   }
   return out;
 })()`);
-// On iOS the tab bar drew over sheets opened inside the page whatever the z-indexes said, so
-// it is hidden while a dialog is open. isolation: isolate on the scroller reproduces a stacking
-// context like iOS's, so the covered checks below can't pass on z-index luck alone.
+// On iOS the tab bar drew over sheets rendered inside the page whatever the z-indexes said, so
+// sheets render in <body>, over everything. isolation: isolate on the scroller reproduces a
+// stacking context like iOS's, so the covered checks below can't pass on z-index luck alone.
 await evaluate(`document.head.insertAdjacentHTML("beforeend", "<style>.scroll { isolation: isolate; }</style>")`);
 await clickButton("Pair a device");
 check(await until("document.querySelector('[role=dialog] .qr svg')"), "phone: Pair a device shows the QR code");
-check(await evaluate(`!!document.querySelector("[role=dialog]").closest(".scroll")`), "phone: the sheet renders inside the isolated scroller (so the tab bar check means something)");
-check(await evaluate(`getComputedStyle(document.querySelector("nav.tabbar")).visibility === "hidden"`), "phone: the tab bar steps aside while the sheet is open");
+check(await evaluate(`document.querySelector("[role=dialog]").closest(".layer").parentElement === document.body`), "phone: the sheet renders in <body>, outside the isolated scroller");
+check(await evaluate(`getComputedStyle(document.querySelector("nav.tabbar")).visibility === "visible"`), "phone: the tab bar stays, under the sheet's scrim");
 await sleep(400); // let the sheet finish sliding up
+// Settings styles its page through .wrap; the sheet lives in <body>, so it needs its own.
+check(await evaluate(`getComputedStyle(document.querySelector("[role=dialog] .hint")).fontSize === "13.5px"`), "phone: the sheet's hint keeps the Settings hint style");
+check(await evaluate(`getComputedStyle(document.querySelector("[role=dialog] .ticket .btn.small")).fontSize === "13px"`), "phone: the sheet's Copy button keeps the small button style");
 const pairSheet = await sheetProblems([".qr", ".hint", ".ticket code", ".ticket button", ".expiry"]);
 check(pairSheet.length === 0, `phone: Pair a device fits the screen${pairSheet.length ? ": " + pairSheet.join("; ") : ""}`);
 await shot("06-phone-pair-sheet");
@@ -386,11 +457,112 @@ check(await until("!document.querySelector('.toast')"), "toasts dismissed");
 const landscape = await sheetProblems([]);
 check(landscape.length === 0, `phone landscape: Pair a device stays on screen${landscape.length ? ": " + landscape.join("; ") : ""}`);
 check(await evaluate(`(() => { const b = document.querySelector("[role=dialog] .body"); return b.scrollHeight > b.clientHeight; })()`), "phone landscape: the sheet scrolls instead");
+// Landscape: pull the sheet down to close it.
+await cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+await sleep(300);
+let g = await grip();
+await drag(g.x, g.y, 260);
+check(await until("!document.querySelector('[role=dialog]')"), "phone landscape: pulling the sheet down closes it");
+check(await until("window.__core.pairingOpen === false"), "and closing it that way stops advertising");
 await viewport(390, 844, true);
 await sleep(300);
+
+// Drag up to full height, back down to its own height, then down again to close.
+await clickButton("Pair a device");
+await until("document.querySelector('[role=dialog] .qr svg')");
+await sleep(400);
+const before = await sheetBox();
+g = await grip();
+await drag(g.x, g.y, -300);
+await sleep(400);
+const full = await sheetBox();
+check(full.expanded && full.top <= 1 && full.height >= 843, `phone: dragging the sheet up makes it full height (${J(before)} -> ${J(full)})`);
+await shot("06b-phone-sheet-full");
+g = await grip();
+await drag(g.x, g.y, 90, 24); // slowly: a quick flick down from full height closes instead
+await sleep(400);
+const back = await sheetBox();
+check(back && !back.expanded && Math.abs(back.height - before.height) < 2, `phone: a short pull down from full height goes back to the sheet's own height (${J(back)})`);
+g = await grip();
+await drag(g.x, g.y, 40);
+await sleep(400);
+check(!!(await sheetBox()), "phone: a short pull down springs back instead of closing");
+const rest = await sheetBox();
+check(Math.abs(rest.top - before.top) < 2, `phone: and the sheet settles where it was (${J(rest)})`);
+// A second finger mid-drag: when both lift, the sheet settles instead of sticking.
+g = await grip();
+await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: g.x, y: g.y, id: 1 }] });
+for (let i = 1; i <= 6; i++) { await cdp("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: g.x, y: g.y + i * 10, id: 1 }] }); await sleep(30); }
+check(await engaged(), "phone: (the drag is under way before the second finger lands)");
+await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: g.x, y: g.y + 60, id: 1 }, { x: g.x + 120, y: g.y + 200, id: 2 }] });
+await sleep(30);
+await cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+await sleep(400);
+const settled = await evaluate(`JSON.stringify((() => { const d = document.querySelector("[role=dialog]"); return d && { dragging: d.classList.contains("dragging"), transform: d.style.transform, top: Math.round(d.getBoundingClientRect().top) }; })())`).then(JSON.parse);
+check(settled && !settled.dragging && !settled.transform && Math.abs(settled.top - before.top) < 2, `phone: a second finger mid-drag doesn't leave the sheet stuck (${J(settled)})`);
+// Held still before letting go: no flick, so a short pull springs back.
+g = await grip();
+await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: g.x, y: g.y }] });
+for (let i = 1; i <= 3; i++) { await cdp("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: g.x, y: g.y + i * 12 }] }); await sleep(8); }
+await sleep(300);
+await cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+await sleep(400);
+check(!!(await sheetBox()), "phone: a quick pull held still before letting go springs back");
+// The element under the finger goes away mid-drag (a pairing request swaps the QR view for the
+// code): the release still settles the sheet.
+const hint = await evaluate(`JSON.stringify((() => { const r = document.querySelector("[role=dialog] .invite .hint").getBoundingClientRect(); return { x: r.left + 30, y: r.top + 8 }; })())`).then(JSON.parse);
+await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: hint.x, y: hint.y, id: 5 }] });
+for (let i = 1; i <= 6; i++) { await cdp("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: hint.x, y: hint.y + i * 10, id: 5 }] }); await sleep(30); }
+check(await engaged(), "phone: (a pull down from the body at its top moves the sheet)");
+await evaluate("window.__hostRequest()");
+await until(hasText("482 913"));
+await cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+await sleep(400);
+const swapped = await evaluate(`JSON.stringify((() => { const d = document.querySelector("[role=dialog]"); return d && { dragging: d.classList.contains("dragging"), transform: d.style.transform }; })())`).then(JSON.parse);
+check(swapped && !swapped.dragging && !swapped.transform, `phone: the sheet settles when the touched element is replaced mid-drag (${J(swapped)})`);
+await clickButton("Doesn't match");
+await until("document.querySelector('[role=dialog] .qr svg')");
+await sleep(400);
+g = await grip();
+await drag(g.x, g.y, 400);
+check(await until("!document.querySelector('[role=dialog]')"), "phone: a long pull down closes the sheet");
+check(await until("!document.querySelector('body > .layer')"), "phone: no layer left behind after a swipe close");
+
+// Reopened after a swipe close, the sheet starts at its own height again.
+await clickButton("Pair a device");
+await until("document.querySelector('[role=dialog] .qr svg')");
+await sleep(400);
+const again = await sheetBox();
+check(!again.expanded && Math.abs(again.top - before.top) < 2, `phone: reopened, the sheet is back at its own height (${J(again)})`);
+// Reopened while it is still sliding away after a swipe: it comes back to rest, not offset.
+g = await grip();
+await drag(g.x, g.y, 400);
+await sleep(60);
+await clickButton("Pair a device");
+// It slides up to rest: never back down on the way, and no snap at the end.
+const tops = [];
+for (let i = 0; i < 14; i++) { const b = await sheetBox(); if (b) tops.push(Math.round(b.top)); await sleep(40); }
+await sleep(300);
+const resumed = await sheetBox();
+const steady = tops.slice(1).every((t, i) => t <= tops[i] + 1);
+check(resumed && Math.abs(resumed.top - before.top) < 2 && steady, `phone: reopened mid-close, the sheet slides up to rest without dipping or snapping (${tops.join(" ")} -> ${resumed && Math.round(resumed.top)})`);
+// Closed again with the X: it slides away from where it rests, not from the old swipe offset.
+await clickButton("", "[role=dialog] header");
+// Svelte starts the slide-out a moment after the click (a zero-length delay animation first).
+const outro = `document.querySelector("[role=dialog]")?.getAnimations().find((a) => a.effect.getKeyframes().some((k) => k.transform))`;
+await until(outro, 1000);
+const outFrom = await evaluate(`(() => {
+  const a = ${outro};
+  const m = a && /([-0-9.]+)px[)]*$/.exec(String(a.effect.getKeyframes()[0].transform));
+  return m ? Number(m[1]) : null;
+})()`);
+check(outFrom !== null && Math.abs(outFrom) < 1, `phone: closing after that starts from rest, not the earlier swipe (starts at +${outFrom}px)`);
+await until("!document.querySelector('[role=dialog]')");
+await clickButton("Pair a device");
+await until("document.querySelector('[role=dialog] .qr svg')");
+await sleep(400);
 await clickButton("", "[role=dialog] header");
 check(await until("!document.querySelector('[role=dialog]')"), "phone: Pair a device closes");
-check(await until(`getComputedStyle(document.querySelector("nav.tabbar")).visibility === "visible"`), "phone: the tab bar comes back once the sheet has closed");
 
 await clickButton("Join a device");
 await clickButton("Use a QR code or pairing key instead");

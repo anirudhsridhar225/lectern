@@ -54,6 +54,9 @@ pub enum PairEvent {
     Code { session: u64, name: String, code: String, host: bool },
     /// Finished: paired with `name`, or `error` says why not.
     Done { session: u64, name: String, error: Option<String> },
+    /// `name` paired with this device using its pairing key (QR code or pasted). The
+    /// key's own pairing has no session or code; this is the host's only sign of it.
+    Joined { name: String },
 }
 
 /// A device on this network that has "Pair a device" open.
@@ -190,7 +193,7 @@ impl CodePairing {
         (session, rx)
     }
 
-    fn emit(&self, event: PairEvent) {
+    pub(super) fn emit(&self, event: PairEvent) {
         let _ = self.events.send(event);
     }
 
