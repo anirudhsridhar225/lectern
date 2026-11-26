@@ -1,10 +1,11 @@
 <script lang="ts">
-  // Feed navigation for the sidebar / mobile drawer: smart views + folders + feeds.
+  // Subscriptions for the sidebar / mobile drawer: folders and feeds. All, Unread and Starred
+  // are tabs above the article list.
   import Icon from "../common/Icon.svelte";
   import Favicon from "../common/Favicon.svelte";
   import { longpress } from "../../lib/actions";
   import { nav } from "../../lib/nav.svelte";
-  import { feeds, view, feedUI, groupFeeds, selectSource, type Filter } from "../../lib/feeds.svelte";
+  import { feeds, view, feedUI, groupFeeds, selectSource } from "../../lib/feeds.svelte";
   import type { Feed } from "../../lib/api";
 
   const groups = $derived(groupFeeds(feeds.list));
@@ -16,7 +17,6 @@
   }
 
   const inFeeds = $derived(nav.section === "feeds");
-  const smartActive = (f: Filter) => inFeeds && view.source.kind === "all" && view.filter === f;
   const feedActive = (id: string) => inFeeds && view.source.kind === "feed" && view.source.id === id;
   const folderActive = (name: string) => inFeeds && view.source.kind === "folder" && view.source.name === name;
 
@@ -32,23 +32,6 @@
 </script>
 
 <div class="nav">
-  <div class="smart">
-    <button class="item" class:active={smartActive("all")} onclick={() => selectSource({ kind: "all" }, "all")}>
-      <span class="ic"><Icon name="layers" size={18} /></span>
-      <span class="label">All Articles</span>
-    </button>
-    <button class="item" class:active={smartActive("unread")} onclick={() => selectSource({ kind: "all" }, "unread")}>
-      <span class="ic"><Icon name="inbox" size={18} /></span>
-      <span class="label">Unread</span>
-      {#if feeds.allUnread}<span class="count">{fmt(feeds.allUnread)}</span>{/if}
-    </button>
-    <button class="item" class:active={smartActive("starred")} onclick={() => selectSource({ kind: "all" }, "starred")}>
-      <span class="ic"><Icon name="star" size={18} /></span>
-      <span class="label">Starred</span>
-      {#if feeds.starred}<span class="count">{fmt(feeds.starred)}</span>{/if}
-    </button>
-  </div>
-
   <div class="heading">
     <span>Subscriptions</span>
     <button class="icon-btn small" onclick={() => (feedUI.addOpen = true)} aria-label="Add feed" title="Add feed">
@@ -110,7 +93,6 @@
 
 <style>
   .nav { display: flex; flex-direction: column; gap: 1px; }
-  .smart { display: flex; flex-direction: column; gap: 1px; margin-bottom: 10px; }
   .heading {
     display: flex; align-items: center; justify-content: space-between; padding: 8px 6px 4px 10px;
     font-size: 11.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-faint);
