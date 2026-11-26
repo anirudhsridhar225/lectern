@@ -34,7 +34,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, oneshot};
 
-use super::{PullQueue, Store};
+use super::{PullQueue, PullReason, Store};
 
 /// How long each user has to compare the codes.
 const CONFIRM_TTL: Duration = Duration::from_secs(2 * 60);
@@ -324,7 +324,7 @@ impl CodePairing {
         };
         self.emit(PairEvent::Done { session, name, error: result.as_ref().err().map(|e| format!("{e:#}")) });
         if result.is_ok() {
-            self.pulls.push(remote.to_string());
+            self.pulls.push(remote.to_string(), PullReason::Paired);
             self.pulls.announce();
         }
         result

@@ -6,9 +6,9 @@
   import Dialog from "../common/Dialog.svelte";
   import Switch from "../common/Switch.svelte";
   import {
-    api, onPairEvent, type DevicesStatus, type Invite, type NearbyDevice, type PeerInfo,
+    api, onPairEvent, type DevicesStatus, type Invite, type NearbyDevice, type P2pSyncReport, type PeerInfo,
   } from "../../lib/api";
-  import { onSyncDone, syncNow } from "../../lib/sync";
+  import { onSyncDone, reportRemoved, syncNow } from "../../lib/sync";
   import { toast, confirmDialog } from "../../lib/ui.svelte";
   import { errMsg, timeAgo, fullDate } from "../../lib/util";
   import { scan, Format, checkPermissions, requestPermissions } from "@tauri-apps/plugin-barcode-scanner";
@@ -247,8 +247,9 @@
   let syncing = $state(false);
   async function syncAll() {
     syncing = true;
+    let report: P2pSyncReport | null = null;
     try {
-      await syncNow();
+      report = await syncNow();
     } catch (e) {
       toast(`Couldn't sync: ${errMsg(e)}`, "error");
       return;
@@ -256,6 +257,8 @@
       syncing = false;
       await load();
     }
+    // Devices that removed this one: they're gone from the list now, so say why.
+    reportRemoved(report);
     const failed = peers.filter((p) => p.last_error);
     if (!peers.length) return;
     if (failed.length === peers.length) {
@@ -265,11 +268,15 @@
     }
   }
 
+  // Unpairs just the two of them: the other device stays paired with everything else.
   async function revoke(p: PeerInfo) {
     const ok = await confirmDialog({
-      title: `Remove ${p.name || "this device"}?`,
+      title: `Remove ${p.name || "that device"}?`,
       message:
-        "It stops syncing with all of your devices. What's already on it stays there. You can pair it again later.",
+        `This device and ${p.name || "that device"} stop syncing with each other directly. ` +
+        `${p.name || "That device"} stays paired with your other devices, and changes can still pass ` +
+        "between the two through a device paired with both. " +
+        "What's already on each stays there. You can pair them again later.",
       confirmLabel: "Remove device",
       danger: true,
     });

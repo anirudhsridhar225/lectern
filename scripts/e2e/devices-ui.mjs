@@ -103,9 +103,13 @@ const FAKE_CORE = String.raw`(() => {
     // A device can be out of reach: its error shows on the row and in the toast.
     p2p_sync_now: () => {
       if (!s.peers.length) return null;
+      // A device that removed this one says so, and drops off the list (core: mark_removed_me).
+      const removedBy = s.peers.filter((p) => p.node_id === s.removedMe).map((p) => p.name);
+      s.peers = s.peers.filter((p) => p.node_id !== s.removedMe);
+      s.removedMe = null;
       s.peers = s.peers.map((p) => ({ ...p, last_seen: Date.now(), last_error: s.unreachable === p.node_id ? "timed out connecting" : "" }));
       const failed = s.peers.filter((p) => p.last_error).length;
-      return { pulled: 1, peers_ok: s.peers.length - failed, peers_failed: failed, downloaded: 0 };
+      return { pulled: 1, peers_ok: s.peers.length - failed, peers_failed: failed, downloaded: 0, removed_by: removedBy };
     },
     p2p_revoke: ({ nodeId }) => { s.peers = s.peers.filter((p) => p.node_id !== nodeId); },
     p2p_set_device_name: ({ name }) => { s.name = name; },
@@ -330,6 +334,20 @@ check(await until(hasText("1 device was out of reach")), "an unreachable device 
 check(await until(hasText("Last attempt failed: timed out connecting")), "and its row shows why");
 await evaluate("window.__core.unreachable = null");
 
+// Desktop removed this device: Sync now says so and it drops off the list.
+await evaluate(`document.querySelectorAll(".toast button[aria-label=Dismiss]").forEach((b) => b.click())`);
+await until("!document.querySelector('.toast')");
+await evaluate("window.__core.removedMe = 'n-desk'");
+await clickButton("Sync now");
+check(await until(hasText("Desktop removed this device. Pair again to sync with it.")), "a device that removed this one is named after Sync now");
+check(await until(`![...document.querySelectorAll(".peers .row")].some((r) => r.innerText.includes("Desktop"))`), "and it's gone from the list");
+check(await until(`[...document.querySelectorAll(".toast")].some((t) => t.innerText.trim() === "Synced")`), "the other device still synced");
+// Found during a pull another device asked for (p2p-synced), it says so too.
+await evaluate(`document.querySelectorAll(".toast button[aria-label=Dismiss]").forEach((b) => b.click())`);
+await until("!document.querySelector('.toast')");
+await evaluate("window.__emit('p2p-synced', { pulled: 0, peers_ok: 0, peers_failed: 0, downloaded: 0, removed_by: ['Tablet'] })");
+check(await until(hasText("Tablet removed this device")), "a removal found by a background pull is named too");
+
 // What syncs.
 await evaluate(`document.querySelector('[role=switch][aria-label="Reading progress"]').click()`);
 check(same(await lastCall("set_sync_category"), { kind: "book_progress", enabled: false }), "category switch sends set_sync_category");
@@ -341,12 +359,24 @@ check(same(await lastCall("set_download_policy"), { policy: "never" }), "downloa
 check(await until(hasText("never the files")), "policy hint updates");
 await shot("03-settings-paired");
 
-// Remove a device (with confirmation).
+// Remove a device (with confirmation). It unpairs only this device and that one: the
+// confirm says so, and the other paired devices stay.
+const peerNames = () => evaluate(`[...document.querySelectorAll('.peers .row strong')].map((s) => s.innerText.trim())`);
+const peersBefore = await peerNames();
+check(same(peersBefore, ["Pixel 9", "Galaxy Tab"]), `(two paired devices before removing one: ${J(peersBefore)})`);
 await evaluate(`[...document.querySelectorAll('.peers .row')].find((r) => r.innerText.includes('Pixel 9')).querySelector('button').click()`);
 check(await until(hasText("Remove Pixel 9?")), "removing asks for confirmation");
+const confirmText = await evaluate(`document.querySelector('[role=dialog]')?.innerText ?? ""`);
+check(confirmText.includes("This device and Pixel 9 stop syncing with each other directly."), "the confirm says only this device and Pixel 9 stop syncing directly");
+check(confirmText.includes("Pixel 9 stays paired with your other devices"), "the confirm says Pixel 9 stays paired with the other devices");
+check(confirmText.includes("changes can still pass between the two through a device paired with both."), "the confirm says changes can still pass through a device paired with both");
+check(confirmText.includes("What's already on each stays there. You can pair them again later."), "the confirm says data stays and they can pair again");
+check(!/all (of )?your devices/i.test(confirmText), "the confirm doesn't say it leaves all of your devices");
 await clickButton("Remove device");
 check(same(await lastCall("p2p_revoke"), { nodeId: "n-phone" }), "remove sends p2p_revoke {nodeId}");
 check(await until("!" + hasText("Pixel 9")), "removed device disappears");
+check(same(await peerNames(), ["Galaxy Tab"]), "only the removed device leaves the list; the other stays");
+check(await evaluate(hasText("Paired with 1 other device")), "the summary counts the device that's left");
 
 // --- Library: per-book actions ------------------------------------------------------
 await clickButton("Library", "aside");

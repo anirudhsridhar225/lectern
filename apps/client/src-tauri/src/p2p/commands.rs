@@ -1,6 +1,8 @@
 //! Tauri commands for Settings → Devices. The node starts lazily: on launch only if this
-//! device already has peers, otherwise the first time the user opens pairing. Until then
-//! Lectern opens no sockets and publishes nothing.
+//! device has paired before (counting devices it has since removed, so one that was offline
+//! when it was removed hears so when it next dials; the cost is a listening node on a
+//! device with no one left to sync with), otherwise the first time the user opens pairing.
+//! Until then Lectern opens no sockets and publishes nothing.
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -68,11 +70,12 @@ pub async fn ensure_node(app: &AppHandle) -> anyhow::Result<Arc<Node>> {
 
 /// Start P2P at launch if this device has been paired before.
 pub async fn start_if_paired(app: AppHandle) {
-    let paired = {
-        let state = app.state::<AppState>();
-        let db = state.db();
-        db.query_row("SELECT EXISTS(SELECT 1 FROM peers WHERE deleted=0)", [], |r| r.get::<_, bool>(0)).unwrap_or(false)
-    };
+    // Counts devices this one removed too: the node has to be up to tell one that was
+    // offline at the time, when it next dials, that it was removed.
+    let paired = store(&app.state::<AppState>()).has_any_pairing().unwrap_or_else(|e| {
+        eprintln!("p2p: reading pairings: {e:#}");
+        false
+    });
     if paired {
         if let Err(e) = ensure_node(&app).await {
             eprintln!("p2p: failed to start: {e:#}");
@@ -135,11 +138,7 @@ pub async fn p2p_pair(app: AppHandle, ticket: String) -> Result<String> {
 
 #[tauri::command]
 pub async fn p2p_sync_now(app: AppHandle) -> Result<Option<SyncReport>> {
-    let paired = {
-        let state = app.state::<AppState>();
-        let db = state.db();
-        db.query_row("SELECT EXISTS(SELECT 1 FROM peers WHERE deleted=0)", [], |r| r.get::<_, bool>(0))?
-    };
+    let paired = store(&app.state::<AppState>()).has_peers()?;
     if !paired {
         return Ok(None);
     }
@@ -150,12 +149,16 @@ pub async fn p2p_sync_now(app: AppHandle) -> Result<Option<SyncReport>> {
     Ok(Some(node.sync_now().await?))
 }
 
+/// Remove a device: unpairs this device and that one only (see `Node::remove_peer`).
 #[tauri::command]
 pub async fn p2p_revoke(app: AppHandle, node_id: String) -> Result<()> {
-    store(&app.state::<AppState>()).revoke_peer(&node_id)?;
-    // Tell the other devices now. If the node can't start, they hear at their next sync.
-    if let Ok(node) = ensure_node(&app).await {
-        node.announce();
+    match ensure_node(&app).await {
+        Ok(node) => node.remove_peer(&node_id)?,
+        // Removed all the same; that device hears at its own next sync.
+        Err(e) => {
+            eprintln!("p2p: failed to start: {e:#}");
+            store(&app.state::<AppState>()).remove_peer(&node_id)?
+        }
     }
     Ok(())
 }

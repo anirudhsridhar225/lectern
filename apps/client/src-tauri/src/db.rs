@@ -108,7 +108,8 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<
 ///   whenever a record changes here (a local edit, or a remote record that won LWW).
 ///   Peers pull "everything after seq N" from it. That is also how changes relay
 ///   transitively (A→B→C).
-/// - `peers` (synced, kind `peer`) and `peer_state` (local: address, pull cursor, last seen).
+/// - `peers` (synced, kind `peer`) and `peer_state` (local: address, pull cursor, last seen,
+///   whether the peer removed this device, and whether this device removed the peer).
 ///   `peers.revoked` / `peers.cleared` make revocation one-way under sync (see
 ///   `sync::peer_merge`).
 fn migrate_p2p(conn: &Connection) -> rusqlite::Result<()> {
@@ -145,6 +146,12 @@ fn migrate_p2p(conn: &Connection) -> rusqlite::Result<()> {
     // Phase 3: how the last sync reached each peer ('lan' | 'direct' | 'relay').
     if !has_column(conn, "peer_state", "path")? {
         conn.execute_batch("ALTER TABLE peer_state ADD COLUMN path TEXT NOT NULL DEFAULT ''")?;
+    }
+    if !has_column(conn, "peer_state", "removed_me")? {
+        conn.execute_batch("ALTER TABLE peer_state ADD COLUMN removed_me INTEGER NOT NULL DEFAULT 0")?;
+    }
+    if !has_column(conn, "peer_state", "removed_by_me")? {
+        conn.execute_batch("ALTER TABLE peer_state ADD COLUMN removed_by_me INTEGER NOT NULL DEFAULT 0")?;
     }
     if fresh {
         // Existing records predate the changelog: give each one a seq so peers get them.
@@ -208,7 +215,13 @@ const P2P_SCHEMA: &str = concat!(
         cursor INTEGER NOT NULL DEFAULT 0,
         poked_seq INTEGER NOT NULL DEFAULT 0,
         last_seen INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT NOT NULL DEFAULT ''
+        last_error TEXT NOT NULL DEFAULT '',
+        -- When this device learned the peer had removed it (ms; 0 = it hasn't). Local only:
+        -- the peer is no longer listed or dialed here until this device pairs again.
+        removed_me INTEGER NOT NULL DEFAULT 0,
+        -- When this device removed the peer (ms; 0 = it hasn't). Local only: Remove unpairs
+        -- just the two devices, so the others keep trusting the peer. Pairing again undoes it.
+        removed_by_me INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TRIGGER IF NOT EXISTS cl_feeds_ins AFTER INSERT ON feeds BEGIN "#,
@@ -330,6 +343,29 @@ mod tests {
         assert_eq!(meta_get(&conn, "missing").unwrap(), None);
         let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
         assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn migration_adds_the_local_peer_flags() {
+        let dir = TempDir::new();
+        let path = dir.0.join("lectern.db");
+        {
+            let conn = open(&path).unwrap();
+            // Back to the schema before either flag.
+            conn.execute_batch(
+                "ALTER TABLE peer_state DROP COLUMN removed_me;
+                 ALTER TABLE peer_state DROP COLUMN removed_by_me;
+                 INSERT INTO peer_state(node_id, cursor) VALUES('p', 7);",
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let row: (i64, i64, i64) = conn
+            .query_row("SELECT cursor, removed_me, removed_by_me FROM peer_state WHERE node_id='p'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(row, (7, 0, 0));
     }
 
     #[test]

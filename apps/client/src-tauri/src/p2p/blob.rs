@@ -243,7 +243,8 @@ impl Node {
         }
         let mut n = 0;
         for id in self.store.missing_files().unwrap_or_default() {
-            if self.fetch_blob(&id).await.is_ok() {
+            // Default stats: already here (another call fetched it meanwhile).
+            if self.fetch_blob(&id).await.is_ok_and(|s| s != FetchStats::default()) {
                 n += 1;
             }
         }
@@ -266,8 +267,8 @@ impl BlobHandler {
         let remote = conn.remote_id().to_string();
         while let Ok((mut send, mut recv)) = conn.accept_bi().await {
             let req: BlobRequest = serde_json::from_slice(&recv.read_to_end(4096).await?)?;
-            // Per request: the remote may be revoked while this connection is open.
-            anyhow::ensure!(self.store.is_peer(&remote)?, "not a paired device");
+            // Per request: the remote may be removed while this connection is open.
+            anyhow::ensure!(self.store.trusts(&remote)?, "not a paired device");
             let file = if valid_blob_id(&req.id) { self.store.shared_file(&req.id)? } else { None };
             let Some(path) = file else {
                 write_header(&mut send, &BlobHeader::NotFound).await?;
@@ -302,7 +303,7 @@ impl BlobHandler {
 impl ProtocolHandler for BlobHandler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let remote = conn.remote_id().to_string();
-        if !self.store.is_peer(&remote).unwrap_or(false) {
+        if !self.store.trusts(&remote).unwrap_or(false) {
             conn.close(1u32.into(), b"not paired");
             return Err(AcceptError::from(std::io::Error::other("not a paired device")));
         }
