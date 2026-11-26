@@ -4,20 +4,27 @@ name: E2E
 # Lectern syncs on the local network only: direct addresses and mDNS, no relays. No second
 # machine needed. See apps/client/src-tauri/src/p2p/tests.rs.
 #
+# Caches (rust-cache, setup-node's pnpm store) carry `zizmor: ignore[cache-poisoning]`:
+# nothing here publishes artifacts, and main/release runs only restore caches that
+# main/release runs wrote (GitHub scopes a PR's caches to that PR), so a cache can at
+# most affect test results, never something shipped.
+#
 # Unprivileged triggers only (no pull_request_target / workflow_run), no secrets, and a
 # read-only token, so running fork code here is safe.
 on:
   pull_request:
   push:
-    # p2p: the integration branch every P2P phase merges into before main.
-    branches: [main, p2p]
+    branches: [main, "release/**"]
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels its superseded run. Runs on main and release
+# branches (and scheduled/manual ones) get a group of their own, so none is ever
+# cancelled or left pending behind another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -45,14 +52,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Rust cache # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
+          cache: pnpm # zizmor: ignore[cache-poisoning]
 
       # tauri::generate_context! needs apps/client/dist to compile the client crate.
       - name: Frontend build

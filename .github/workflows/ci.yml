@@ -1,17 +1,28 @@
 name: CI
 
-# Every branch push, plus every pull request regardless of base branch, so
-# stacked PRs (e.g. into restructure-monorepo) are checked as well as PRs to main.
+# Every pull request regardless of base branch (so stacked PRs are checked too),
+# plus pushes to main and release branches, i.e. what lands there after a merge.
+# Feature-branch pushes aren't a trigger of their own: their PR run covers them,
+# so CI doesn't run twice per push.
+#
+# Caches (rust-cache, setup-node's pnpm store) carry `zizmor: ignore[cache-poisoning]`:
+# nothing here publishes artifacts, and main/release runs only restore caches that
+# main/release runs wrote (GitHub scopes a PR's caches to that PR), so a cache can at
+# most affect test results, never something shipped.
 on:
   push:
+    branches: [main, "release/**"]
   pull_request:
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels its superseded run. Runs on main and release
+# branches (and scheduled/manual ones) get a group of their own, so none is ever
+# cancelled or left pending behind another.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,7 +51,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
+        with: # zizmor: ignore[cache-poisoning]
           # Two Cargo workspaces: the root and crates/server (see Cargo.toml).
           workspaces: |
             . -> target
@@ -51,7 +62,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
+          cache: pnpm # zizmor: ignore[cache-poisoning]
 
       - name: Install JS dependencies
         id: install
@@ -91,7 +102,7 @@ jobs:
       # Server integration tests create a database per test. Drop this
       # service once the server crate is retired (docs/plans/p2p-local-first.md).
       postgres:
-        image: postgres:17-alpine
+        image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
         env:
           POSTGRES_USER: lectern
           POSTGRES_PASSWORD: lectern
@@ -122,7 +133,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
+        with: # zizmor: ignore[cache-poisoning]
           # Two Cargo workspaces: the root and crates/server (see Cargo.toml).
           workspaces: |
             . -> target
@@ -133,7 +144,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
+          cache: pnpm # zizmor: ignore[cache-poisoning]
 
       # The client crate is a workspace member; tauri::generate_context! needs apps/client/dist.
       - name: Frontend build
