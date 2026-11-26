@@ -156,13 +156,14 @@
       const dy = t.clientY - y0, dx = t.clientX - x0;
       if (state === "pending") {
         // From the body, only a pull down from its top moves the sheet; anything else scrolls.
-        // Decided on the first move: once iOS starts scrolling it can't be taken back.
-        if (fromHeader) {
-          if (Math.abs(dy) < 8 && Math.abs(dx) < 8) return; // still a tap (the close button)
-          state = Math.abs(dy) >= Math.abs(dx) ? "drag" : "ignore";
-        } else {
-          state = dy > 0 && (body?.scrollTop ?? 0) <= 0 && Math.abs(dy) >= Math.abs(dx) ? "drag" : "ignore";
-        }
+        // Where the body scrolls, that's decided on the first real move (once iOS starts
+        // scrolling it can't be taken back); elsewhere, as in the header, a few px of jitter
+        // is still a tap on a button.
+        const scrolls = !fromHeader && !!body && body.scrollHeight > body.clientHeight;
+        const slop = scrolls ? 1 : 8;
+        if (Math.abs(dy) < slop && Math.abs(dx) < slop) return;
+        if (fromHeader) state = Math.abs(dy) >= Math.abs(dx) ? "drag" : "ignore";
+        else state = dy > 0 && (body?.scrollTop ?? 0) <= 0 && Math.abs(dy) >= Math.abs(dx) ? "drag" : "ignore";
         if (state === "ignore") return;
         dragging = true;
       }
@@ -204,9 +205,9 @@
           return;
         }
         pullDown = 0;
-        if (!cancelled && expanded && (down > 56 || velocity > 0.4) && velocity >= 0) resize(node, () => (expanded = false));
+        if (!cancelled && expanded && (down > 56 || (velocity > 0.4 && down > 24)) && velocity >= 0) resize(node, () => (expanded = false));
       } else if (up > 0) {
-        const grow = !cancelled && (up > 48 || velocity < -0.4) && velocity <= 0;
+        const grow = !cancelled && (up > 48 || (velocity < -0.4 && up > 24)) && velocity <= 0;
         resize(node, () => {
           pullUp = 0;
           if (grow) expanded = true;

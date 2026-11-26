@@ -555,10 +555,11 @@ impl PairHandler {
         self.store.add_peer_at(&id, name, addr.as_deref())?;
         self.pulls.push(id);
         self.pulls.announce();
+        let response = PairResponse::Ok { name: self.store.device_name()? };
         // Its own event, not a change in the peer count: a device that kept its key through
         // a reinstall pairs again without adding a peer.
         self.code.emit(PairEvent::Joined { name: name.to_string() });
-        Ok(PairResponse::Ok { name: self.store.device_name()? })
+        Ok(response)
     }
 }
 

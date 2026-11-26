@@ -51,13 +51,18 @@ const FAKE_CORE = String.raw`(() => {
               added_at: 1, cover: "", progress: 0.4, location: "", last_opened: 2, local: true, scope: "synced" }],
   };
   const calls = []; window.__calls = calls; window.__core = s;
-  // A second device joins with the pairing key: the core adds it and says so.
+  // A second device joins with the pairing key: the core adds it and says so, then (like
+  // commands.rs) sends p2p-synced so the UI reloads.
+  const joined = (name) => {
+    window.__emit("p2p-pair", { type: "joined", name });
+    window.__emit("p2p-synced", { pulled: 0, peers_ok: 0, peers_failed: 0, downloaded: 0 });
+  };
   window.__joinFromOtherDevice = () => {
     s.peers.push({ node_id: "n-phone", name: "Pixel 9", added_at: Date.now(), last_seen: Date.now(), last_error: "" });
-    window.__emit("p2p-pair", { type: "joined", name: "Pixel 9" });
+    joined("Pixel 9");
   };
-  // The same device pairs again (a reinstall that kept its key): no new peer, same event.
-  window.__rejoin = () => window.__emit("p2p-pair", { type: "joined", name: "Pixel 9" });
+  // The same device pairs again (a reinstall that kept its key): no new peer, same events.
+  window.__rejoin = () => joined("Pixel 9");
   // Code pairing (lectern/pair-code/1): a device nearby with "Pair a device" open.
   s.nearby = [{ node_id: "n-tablet", name: "Galaxy Tab" }];
   s.pairingOpen = false; s.decisions = [];
@@ -136,6 +141,7 @@ const port = 9336;
 const chrome = spawn("chromium", ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "dv-"))}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
 // A failed step throws out of the script: don't leave Chrome holding the port for the next run.
 process.on("exit", () => chrome.kill());
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(1));
 let targets;
 for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); break; } catch { await sleep(200); } }
 const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
@@ -237,10 +243,13 @@ check(same(await lastCall("p2p_pair_decide"), { session: 7, accept: false }), "m
 check(await until("document.querySelector('.qr')"), "mismatch returns to the QR code");
 await evaluate("window.__hostRequest()");
 await until(hasText("482 913"));
-// A key used meanwhile (by some other device) doesn't cut the comparison short.
-await evaluate("window.__emit('p2p-pair', { type: 'joined', name: 'Old laptop' })");
+// A key used meanwhile (by some other device) doesn't cut the comparison short, but the key
+// behind it is spent, so a fresh one is made for when the comparison ends.
+const invites = await evaluate("window.__calls.filter((c) => c.cmd === 'p2p_create_invite').length");
+await evaluate("window.__emit('p2p-pair', { type: 'joined', name: 'Old laptop' }); window.__emit('p2p-synced', { pulled: 0, peers_ok: 0, peers_failed: 0, downloaded: 0 })");
 check(await until(hasText("Paired with Old laptop")), "a key pairing during a code comparison still says so");
 check(await evaluate(hasText("482 913")), "and the comparison stays on screen");
+check(await until(`window.__calls.filter((c) => c.cmd === 'p2p_create_invite').length === ${invites} + 1`), "and the used key is replaced with a new one");
 await clickButton("Codes match");
 await evaluate("window.__pairDone(7, 'Galaxy Tab')");
 check(await until("!document.querySelector('.qr') && !" + hasText("482 913")), "dialog closes once both confirmed");
@@ -390,7 +399,7 @@ check(side.feeds !== null && side.library !== null && side.feeds < side.library 
 check(side.settings !== null && side.settings > side.height - 80, "sidebar: Settings sits at the bottom");
 check(side.smart.length === 0, `sidebar: no All Articles / Unread / Starred entries (${side.smart.join(", ")})`);
 await clickButton("Feeds", "aside");
-check(await until("document.querySelector('.seg.tabs')"), "sidebar Feeds opens the feed list with its Unread / All / Starred tabs");
+check(await until("document.querySelector('.seg.tabs')?.offsetParent != null"), "sidebar Feeds opens the feed list with its Unread / All / Starred tabs");
 await shot("04b-sidebar");
 await clickButton("Settings", "aside");
 await until(hasText("Pair a device"));
@@ -536,11 +545,14 @@ for (let i = 0; i < 14; i++) { const b = await sheetBox(); if (b) tops.push(Math
 await sleep(300);
 const resumed = await sheetBox();
 const steady = tops.slice(1).every((t, i) => t <= tops[i] + 1);
-check(resumed && Math.abs(resumed.top - before.top) < 2 && steady, `phone: reopened mid-close, the sheet slides straight to rest (${tops.join(" ")} -> ${resumed && Math.round(resumed.top)})`);
+check(resumed && Math.abs(resumed.top - before.top) < 2 && steady, `phone: reopened mid-close, the sheet slides up to rest without dipping or snapping (${tops.join(" ")} -> ${resumed && Math.round(resumed.top)})`);
 // Closed again with the X: it slides away from where it rests, not from the old swipe offset.
 await clickButton("", "[role=dialog] header");
+// Svelte starts the slide-out a moment after the click (a zero-length delay animation first).
+const outro = `document.querySelector("[role=dialog]")?.getAnimations().find((a) => a.effect.getKeyframes().some((k) => k.transform))`;
+await until(outro, 1000);
 const outFrom = await evaluate(`(() => {
-  const a = document.querySelector("[role=dialog]")?.getAnimations().find((a) => a.effect.getKeyframes().some((k) => k.transform));
+  const a = ${outro};
   const m = a && /([-0-9.]+)px[)]*$/.exec(String(a.effect.getKeyframes()[0].transform));
   return m ? Number(m[1]) : null;
 })()`);

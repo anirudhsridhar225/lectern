@@ -40,10 +40,12 @@
         }
       } else if (e.type === "joined") {
         // The other device used the key (QR code or pasted) that "Pair a device" shows. A key
-        // stays valid after the sheet closes, so this can come later too.
+        // stays valid after the sheet closes, so this can come later too. (The core follows
+        // with p2p-synced, which reloads the list.)
         if (!compare) inviteOpen = false;
+        // Mid-comparison with another device: the sheet stays, but the key it shows is used.
+        else if (inviteOpen) newInvite();
         toast(`Paired with ${e.name || "your device"}`, "success");
-        load();
       } else if (compare?.session === e.session) {
         if (e.error) {
           compare = null;
