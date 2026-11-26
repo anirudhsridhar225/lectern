@@ -1,12 +1,17 @@
 name: Audit
 
-# Dependency and supply-chain checks (#9). Weekly, so new advisories against
-# unchanged lockfiles still surface, plus any change that touches dependencies.
+# Known-vulnerability checks (#9): RustSec advisories via cargo-deny, and the npm
+# advisory database via pnpm audit. Weekly, so new advisories against unchanged
+# lockfiles still surface, plus any change that touches dependencies.
+#
+# Not a required check: a newly published advisory would otherwise block every
+# unrelated PR. The parts of cargo-deny that depend only on a PR's own content
+# (bans, licenses, sources) run on every PR in security.yml instead.
 on:
   schedule:
     - cron: "17 4 * * 1" # Mondays 04:17 UTC
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     paths: &dep-paths
       - Cargo.lock
       - "**/Cargo.toml"
@@ -44,11 +49,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # Config lives in deny.toml (advisories, licenses, bans, sources).
+      # Config lives in deny.toml. Bans, licenses and sources run in security.yml.
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           manifest-path: ${{ matrix.manifest }}
           command: check
+          command-arguments: advisories
           # Both manifests pick up the root deny.toml (the action runs from the repo root).
           arguments: --all-features
 
@@ -66,10 +72,20 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+          # Nothing is installed here, so a pnpm store cache would only be overhead.
+          package-manager-cache: false
 
-      # Reads the lockfile only; no install, so no package scripts run.
+      # Read the lockfile only; no install, so no package scripts run. Run from the
+      # workspace root, these cover every importer in pnpm-lock.yaml (root,
+      # apps/client, apps/site).
       - name: pnpm audit (production deps)
         run: pnpm audit --prod
+
+      # Dev and build tooling too, but only high and critical: a moderate advisory
+      # in, say, a dev server shouldn't fail the audit.
+      - name: pnpm audit (all deps, high and above)
+        if: ${{ !cancelled() }}
+        run: pnpm audit --audit-level high
 
   # A failed scheduled run opens (or comments on) one tracking issue instead of
   # failing silently. Only this job gets write access, and only to issues.
@@ -80,7 +96,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      issues: write
+      issues: write # open or comment on the tracking issue
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
