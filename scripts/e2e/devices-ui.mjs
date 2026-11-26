@@ -359,12 +359,24 @@ check(same(await lastCall("set_download_policy"), { policy: "never" }), "downloa
 check(await until(hasText("never the files")), "policy hint updates");
 await shot("03-settings-paired");
 
-// Remove a device (with confirmation).
+// Remove a device (with confirmation). It unpairs only this device and that one: the
+// confirm says so, and the other paired devices stay.
+const peerNames = () => evaluate(`[...document.querySelectorAll('.peers .row strong')].map((s) => s.innerText.trim())`);
+const peersBefore = await peerNames();
+check(same(peersBefore, ["Pixel 9", "Galaxy Tab"]), `(two paired devices before removing one: ${J(peersBefore)})`);
 await evaluate(`[...document.querySelectorAll('.peers .row')].find((r) => r.innerText.includes('Pixel 9')).querySelector('button').click()`);
 check(await until(hasText("Remove Pixel 9?")), "removing asks for confirmation");
+const confirmText = await evaluate(`document.querySelector('[role=dialog]')?.innerText ?? ""`);
+check(confirmText.includes("This device and Pixel 9 stop syncing with each other directly."), "the confirm says only this device and Pixel 9 stop syncing directly");
+check(confirmText.includes("Pixel 9 stays paired with your other devices"), "the confirm says Pixel 9 stays paired with the other devices");
+check(confirmText.includes("changes can still pass between the two through a device paired with both."), "the confirm says changes can still pass through a device paired with both");
+check(confirmText.includes("What's already on each stays there. You can pair them again later."), "the confirm says data stays and they can pair again");
+check(!/all (of )?your devices/i.test(confirmText), "the confirm doesn't say it leaves all of your devices");
 await clickButton("Remove device");
 check(same(await lastCall("p2p_revoke"), { nodeId: "n-phone" }), "remove sends p2p_revoke {nodeId}");
 check(await until("!" + hasText("Pixel 9")), "removed device disappears");
+check(same(await peerNames(), ["Galaxy Tab"]), "only the removed device leaves the list; the other stays");
+check(await evaluate(hasText("Paired with 1 other device")), "the summary counts the device that's left");
 
 // --- Library: per-book actions ------------------------------------------------------
 await clickButton("Library", "aside");

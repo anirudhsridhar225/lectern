@@ -26,9 +26,9 @@ export function onSyncDone(fn: () => void): () => void {
 
 /**
  * Sync with every paired device now (coalesces with one in flight). Resolves to the
- * report, or null if this device has never been paired. Unreachable devices aren't an
- * error: each one's last error shows under Settings → Devices. Bumps dataVersion.n
- * when anything arrived.
+ * report, or null if this device has no paired device (never paired, or it removed them
+ * all). Unreachable devices aren't an error: each one's last error shows under
+ * Settings → Devices. Bumps dataVersion.n when anything arrived.
  */
 export function syncNow(): Promise<P2pSyncReport | null> {
   if (running) return running;

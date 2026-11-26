@@ -268,11 +268,15 @@
     }
   }
 
+  // Unpairs just the two of them: the other device stays paired with everything else.
   async function revoke(p: PeerInfo) {
     const ok = await confirmDialog({
-      title: `Remove ${p.name || "this device"}?`,
+      title: `Remove ${p.name || "that device"}?`,
       message:
-        "It stops syncing with all of your devices. What's already on it stays there. You can pair it again later.",
+        `This device and ${p.name || "that device"} stop syncing with each other directly. ` +
+        `${p.name || "That device"} stays paired with your other devices, and changes can still pass ` +
+        "between the two through a device paired with both. " +
+        "What's already on each stays there. You can pair them again later.",
       confirmLabel: "Remove device",
       danger: true,
     });
