@@ -148,8 +148,9 @@ jobs:
     # `macos-26` with Xcode_26.6 (iOS 26.5 SDK), which should also work (the project's
     # objectVersion 77 needs Xcode 16+; iOS minimum is 15.0) but is untested.
     runs-on: xcode-27
-    # Two release builds (arm64 + x86_64) with LTO and codegen-units=1, from cold.
-    timeout-minutes: 120
+    # Two release builds (arm64 + x86_64) with LTO and codegen-units=1, from cold: about
+    # 10 minutes on this runner. The cap stops a hung run burning 10x macOS minutes.
+    timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       VERSION: ${{ needs.preflight.outputs.version }}
@@ -236,7 +237,7 @@ jobs:
     needs: preflight
     if: ${{ needs.preflight.outputs.ios == 'true' }}
     runs-on: xcode-27 # see the macos job
-    timeout-minutes: 90
+    timeout-minutes: 30 # about 4 minutes on this runner
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       VERSION: ${{ needs.preflight.outputs.version }}

@@ -67,7 +67,8 @@ inside the `.dmg`.
 
    ```sh
    gh workflow run release.yml --ref release/X.Y.0               # both platforms
-   gh workflow run release.yml --ref release/X.Y.0 -f targets=ios   # or just one: macos | ios
+   # or just one platform (instead of the line above, not as well): -f targets=macos | ios
+   # gh workflow run release.yml --ref release/X.Y.0 -f targets=ios
    sleep 5   # the new run takes a few seconds to appear
    gh run list --workflow release.yml --event workflow_dispatch --branch release/X.Y.0 --limit 1
    gh run watch <run-id>
@@ -104,8 +105,8 @@ inside the `.dmg`.
 | `publish`: `gh release create`, or upload + edit on a re-run (the only job with write access; needs both builds) | `ubuntu-latest` | tag |
 
 **Cost:** the repository is private, so macOS runner minutes count 10x against the
-Actions quota. A release (or a full dry run) is two cold macOS release builds with LTO, so
-expect tens of minutes per job. Use `-f targets=…` when you only need to check one
+Actions quota. A release (or a full dry run) builds from cold: the first dry run took about
+10 minutes for the macOS job and 4 for the iOS job, so roughly 140 quota minutes. Use `-f targets=…` when you only need to check one
 platform, and don't dispatch it casually. On pull requests that change the workflow only
 `preflight` runs.
 
