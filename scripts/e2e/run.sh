@@ -10,7 +10,8 @@
 # the client build (`pnpm -C apps/client build`), Node 22+, jq, and Chrome or
 # Chromium. Env (all optional):
 #   LECTERN_E2E_CHROMIUM  browser binary (default: chromium)
-#   LECTERN_E2E_SHOTS     screenshot dir (default: a temp dir)
+#   LECTERN_E2E_SHOTS     screenshot dir (default: devices-ui makes its own temp
+#                         dir; hosted-pages writes to the system temp dir)
 #   LECTERN_E2E_LOG       keep the server log at this path (default: deleted on exit)
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
