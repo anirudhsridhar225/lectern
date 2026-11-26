@@ -103,9 +103,13 @@ const FAKE_CORE = String.raw`(() => {
     // A device can be out of reach: its error shows on the row and in the toast.
     p2p_sync_now: () => {
       if (!s.peers.length) return null;
+      // A device that removed this one says so, and drops off the list (core: mark_removed_me).
+      const removedBy = s.peers.filter((p) => p.node_id === s.removedMe).map((p) => p.name);
+      s.peers = s.peers.filter((p) => p.node_id !== s.removedMe);
+      s.removedMe = null;
       s.peers = s.peers.map((p) => ({ ...p, last_seen: Date.now(), last_error: s.unreachable === p.node_id ? "timed out connecting" : "" }));
       const failed = s.peers.filter((p) => p.last_error).length;
-      return { pulled: 1, peers_ok: s.peers.length - failed, peers_failed: failed, downloaded: 0 };
+      return { pulled: 1, peers_ok: s.peers.length - failed, peers_failed: failed, downloaded: 0, removed_by: removedBy };
     },
     p2p_revoke: ({ nodeId }) => { s.peers = s.peers.filter((p) => p.node_id !== nodeId); },
     p2p_set_device_name: ({ name }) => { s.name = name; },
@@ -329,6 +333,20 @@ await clickButton("Sync now");
 check(await until(hasText("1 device was out of reach")), "an unreachable device is called out");
 check(await until(hasText("Last attempt failed: timed out connecting")), "and its row shows why");
 await evaluate("window.__core.unreachable = null");
+
+// Desktop removed this device: Sync now says so and it drops off the list.
+await evaluate(`document.querySelectorAll(".toast button[aria-label=Dismiss]").forEach((b) => b.click())`);
+await until("!document.querySelector('.toast')");
+await evaluate("window.__core.removedMe = 'n-desk'");
+await clickButton("Sync now");
+check(await until(hasText("Desktop removed this device. Pair again to sync with it.")), "a device that removed this one is named after Sync now");
+check(await until(`![...document.querySelectorAll(".peers .row")].some((r) => r.innerText.includes("Desktop"))`), "and it's gone from the list");
+check(await until(`[...document.querySelectorAll(".toast")].some((t) => t.innerText.trim() === "Synced")`), "the other device still synced");
+// Found during a pull another device asked for (p2p-synced), it says so too.
+await evaluate(`document.querySelectorAll(".toast button[aria-label=Dismiss]").forEach((b) => b.click())`);
+await until("!document.querySelector('.toast')");
+await evaluate("window.__emit('p2p-synced', { pulled: 0, peers_ok: 0, peers_failed: 0, downloaded: 0, removed_by: ['Tablet'] })");
+check(await until(hasText("Tablet removed this device")), "a removal found by a background pull is named too");
 
 // What syncs.
 await evaluate(`document.querySelector('[role=switch][aria-label="Reading progress"]').click()`);

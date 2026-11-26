@@ -6,9 +6,9 @@
   import Dialog from "../common/Dialog.svelte";
   import Switch from "../common/Switch.svelte";
   import {
-    api, onPairEvent, type DevicesStatus, type Invite, type NearbyDevice, type PeerInfo,
+    api, onPairEvent, type DevicesStatus, type Invite, type NearbyDevice, type P2pSyncReport, type PeerInfo,
   } from "../../lib/api";
-  import { onSyncDone, syncNow } from "../../lib/sync";
+  import { onSyncDone, reportRemoved, syncNow } from "../../lib/sync";
   import { toast, confirmDialog } from "../../lib/ui.svelte";
   import { errMsg, timeAgo, fullDate } from "../../lib/util";
   import { scan, Format, checkPermissions, requestPermissions } from "@tauri-apps/plugin-barcode-scanner";
@@ -247,8 +247,9 @@
   let syncing = $state(false);
   async function syncAll() {
     syncing = true;
+    let report: P2pSyncReport | null = null;
     try {
-      await syncNow();
+      report = await syncNow();
     } catch (e) {
       toast(`Couldn't sync: ${errMsg(e)}`, "error");
       return;
@@ -256,6 +257,8 @@
       syncing = false;
       await load();
     }
+    // Devices that removed this one: they're gone from the list now, so say why.
+    reportRemoved(report);
     const failed = peers.filter((p) => p.last_error);
     if (!peers.length) return;
     if (failed.length === peers.length) {

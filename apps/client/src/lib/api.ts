@@ -185,6 +185,8 @@ export interface P2pSyncReport {
   peers_ok: number;
   peers_failed: number;
   downloaded: number;
+  /** Devices that said they had removed this one, by name; no longer listed here. */
+  removed_by?: string[];
 }
 
 export type SyncCategory = "feed" | "article_state" | "book" | "book_progress";
