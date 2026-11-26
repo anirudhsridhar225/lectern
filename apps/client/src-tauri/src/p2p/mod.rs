@@ -54,6 +54,23 @@ const PAGE: u32 = 500;
 const CLOSE_NOT_PAIRED: u32 = 1;
 const CLOSE_REMOVED: u32 = 2;
 
+/// Which devices a sync may dial: the listed ones, or (Sync now asking again) one that
+/// said it removed this device but that this device still trusts.
+#[derive(Clone, Copy)]
+enum Dial {
+    Listed,
+    Recheck,
+}
+
+impl Dial {
+    fn allows(self, store: &Store, node_id: &str) -> anyhow::Result<bool> {
+        match self {
+            Dial::Listed => store.is_peer(node_id),
+            Dial::Recheck => store.trusts(node_id),
+        }
+    }
+}
+
 /// A sync failed because the other device removed this one (see `CLOSE_REMOVED`).
 #[derive(Debug)]
 pub struct RemovedUs;
@@ -204,7 +221,8 @@ impl Node {
                             report.pulled = n;
                             report.peers_ok = 1;
                         }
-                        // Said here too, or the peer would just vanish from the list.
+                        // Said here too, or the peer would just vanish from the list. (No
+                        // name on record: the UI says "A device".)
                         Err(e) if e.is::<RemovedUs>() => {
                             report.removed_by.push(node.store.peer_name(&peer).ok().flatten().unwrap_or_default())
                         }
@@ -289,7 +307,7 @@ impl Node {
         };
         let id = addr.id.to_string();
         self.store.add_peer_at(&id, &name, Some(&serde_json::to_string(&addr)?))?;
-        self.sync_peer(&id).await?;
+        self.sync_after_pairing(&id).await?;
         self.announce();
         self.fetch_after_pairing();
         Ok(name)
@@ -331,7 +349,7 @@ impl Node {
         self.code
             .join(self.endpoint(), node_id, move |id| async move {
                 if let Some(node) = node.upgrade() {
-                    let _ = node.sync_peer(&id).await;
+                    let _ = node.sync_after_pairing(&id).await;
                     node.announce();
                     node.fetch_after_pairing();
                 }
@@ -359,7 +377,7 @@ impl Node {
     }
 
     async fn sync_peer_with(&self, node_id: &str, poke: bool) -> anyhow::Result<usize> {
-        let result = self.sync_peer_inner(node_id, poke).await;
+        let result = self.sync_peer_inner(node_id, poke, Dial::Listed).await;
         self.store.record_attempt(node_id, result.as_ref().err().map(|e| format!("{e:#}")).as_deref())?;
         if result.as_ref().is_err_and(|e| e.is::<RemovedUs>()) {
             self.store.mark_removed_me(node_id)?;
@@ -367,14 +385,28 @@ impl Node {
         result
     }
 
-    async fn sync_peer_inner(&self, node_id: &str, poke: bool) -> anyhow::Result<usize> {
+    /// The first sync with a device this one has just paired with. That device has just
+    /// accepted this one, so a "removed" answer is stale (in a code pairing it may not
+    /// have stored the pairing yet): never drop it for that, try once more shortly. If it
+    /// still says so, it stays listed with that error until the next Sync now.
+    async fn sync_after_pairing(&self, node_id: &str) -> anyhow::Result<usize> {
+        let mut result = self.sync_peer_inner(node_id, true, Dial::Listed).await;
+        if result.as_ref().is_err_and(|e| e.is::<RemovedUs>()) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            result = self.sync_peer_inner(node_id, true, Dial::Listed).await;
+        }
+        self.store.record_attempt(node_id, result.as_ref().err().map(|e| format!("{e:#}")).as_deref())?;
+        result
+    }
+
+    async fn sync_peer_inner(&self, node_id: &str, poke: bool, dial: Dial) -> anyhow::Result<usize> {
         // Checked here, not by callers: a round lists its peers up front, and a pull queued
         // by a poke may run after that peer was revoked.
-        anyhow::ensure!(self.store.is_peer(node_id)?, "not a paired device");
+        anyhow::ensure!(dial.allows(&self.store, node_id)?, "not a paired device");
         let conn = tokio::time::timeout(Duration::from_secs(20), self.connect_peer(node_id))
             .await
             .map_err(|_| anyhow::anyhow!("timed out connecting"))??;
-        match self.pull_and_poke(&conn, node_id, poke).await {
+        match self.pull_and_poke(&conn, node_id, poke, dial).await {
             Ok(changed) => {
                 conn.close(0u32.into(), b"done");
                 Ok(changed)
@@ -384,10 +416,10 @@ impl Node {
         }
     }
 
-    async fn pull_and_poke(&self, conn: &Connection, node_id: &str, poke: bool) -> anyhow::Result<usize> {
+    async fn pull_and_poke(&self, conn: &Connection, node_id: &str, poke: bool, dial: Dial) -> anyhow::Result<usize> {
         let mut changed = 0;
         loop {
-            anyhow::ensure!(self.store.is_peer(node_id)?, "not a paired device");
+            anyhow::ensure!(dial.allows(&self.store, node_id)?, "not a paired device");
             let req = SyncRequest::Pull {
                 since: self.store.cursor(node_id)?,
                 kinds: self.store.enabled_kinds()?,
@@ -421,6 +453,8 @@ impl Node {
     pub async fn sync_all(&self) -> anyhow::Result<SyncReport> {
         let _guard = self.sync_lock.lock().await;
         let mut report = SyncReport::default();
+        // Taken first: a device that says "removed" in this round isn't asked twice.
+        let recheck = self.store.removed_me_peers()?;
         for peer in self.store.peers(&self.id())? {
             // Revoked by a record pulled earlier in this round.
             if !self.store.is_peer(&peer.node_id)? {
@@ -439,15 +473,13 @@ impl Node {
         // have been stale (that device hadn't heard of a re-pair, or a code pairing raced
         // its first sync). One that answers is back on the list; one that still says
         // "removed", or can't be reached, stays off it without another message.
-        for node_id in self.store.removed_me_peers()? {
-            self.store.clear_removed_me(&node_id)?;
-            match self.sync_peer_inner(&node_id, true).await {
-                Ok(n) => {
-                    self.store.record_attempt(&node_id, None)?;
-                    report.pulled += n;
-                    report.peers_ok += 1;
-                }
-                Err(_) => self.store.mark_removed_me(&node_id)?,
+        // It stays off the list while being asked, and comes back only once it has answered.
+        for node_id in recheck {
+            if let Ok(n) = self.sync_peer_inner(&node_id, true, Dial::Recheck).await {
+                self.store.clear_removed_me(&node_id)?;
+                self.store.record_attempt(&node_id, None)?;
+                report.pulled += n;
+                report.peers_ok += 1;
             }
         }
         Ok(report)

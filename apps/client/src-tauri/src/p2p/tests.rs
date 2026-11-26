@@ -402,6 +402,28 @@ async fn lan_a_removed_device_drops_the_devices_that_removed_it() {
     }
 }
 
+/// B pairs with A again, but A hasn't stored that yet (a code pairing's host can lag its
+/// joiner): A's "removed" is stale, so B's first sync doesn't drop A for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_stale_removed_right_after_pairing_is_not_acted_on() {
+    let mode = Mode::Lan;
+    let (a, b) = (Device::new("A", &mode).await, Device::new("B", &mode).await);
+    a.pair_with(&b).await;
+    settle(&[&a, &b]).await;
+    let (a_id, b_id) = (a.node.id(), b.node.id());
+    a.store.revoke_peer(&b_id).unwrap();
+
+    b.store.add_peer_at(&a_id, "A", None).unwrap();
+    let err = b.node.sync_after_pairing(&a_id).await.unwrap_err();
+    assert!(err.is::<super::RemovedUs>(), "{err:#}");
+    assert!(b.store.is_peer(&a_id).unwrap(), "A stays listed after a fresh pairing");
+    assert_eq!(b.store.peers(&b_id).unwrap().len(), 1);
+
+    for dev in [&a, &b] {
+        dev.node.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lan_tickets_are_single_use_and_strangers_are_refused() {
     let a = Device::new("A", &Mode::Lan).await;

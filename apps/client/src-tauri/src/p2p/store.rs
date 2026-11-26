@@ -20,7 +20,7 @@ const MAX_PAGE: u32 = 1000;
 
 /// A device this one lists and dials: paired, not revoked, and it hasn't said it removed this
 /// device. `p` is the `peers` row. A peer that removed this device stays in `peers` as it
-/// was (its record is still synced); `peer_state.removed_me` only keeps it off the list and
+/// was (still trusted, and its record still synced to the other devices); `peer_state.removed_me` only keeps it off the list and
 /// out of sync rounds. Incoming connections go by `Store::trusts`: the "removed" answer
 /// may be stale (that device may not have heard of a re-pair yet), and it heals the flag by
 /// connecting (see `clear_removed_me`).
@@ -133,8 +133,10 @@ impl Store {
     pub fn apply_page(&self, peer: &str, page: &Page) -> anyhow::Result<usize> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        // Trust, not the list: Sync now asks a device that said it removed this one again
+        // (see `Node::sync_all`) and takes what it sends.
         let trusted = tx
-            .query_row(&format!("SELECT 1 FROM peers p WHERE p.node_id=?1 AND {LIVE_PEER}"), [peer], |_| Ok(()))
+            .query_row("SELECT 1 FROM peers WHERE node_id=?1 AND deleted=0", [peer], |_| Ok(()))
             .optional()?
             .is_some();
         anyhow::ensure!(trusted, "not a paired device");
