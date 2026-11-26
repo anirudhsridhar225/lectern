@@ -333,6 +333,75 @@ async fn lan_revocation_sticks_and_a_re_pair_clears_it() {
     }
 }
 
+/// A removes B. When B next syncs, A (and C, which heard of the removal) say so, and B
+/// drops them from its own list. Only B: C still trusts A. A device A merely hasn't paired
+/// with isn't told it was removed. Pairing B again brings everyone back.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_a_removed_device_drops_the_devices_that_removed_it() {
+    let mode = Mode::Lan;
+    let (a, b, c) = (Device::new("A", &mode).await, Device::new("B", &mode).await, Device::new("C", &mode).await);
+    a.pair_with(&b).await;
+    b.pair_with(&c).await;
+    settle(&[&a, &b, &c]).await;
+    let (a_id, b_id, c_id) = (a.node.id(), b.node.id(), c.node.id());
+
+    a.store.revoke_peer(&b_id).unwrap();
+    a.node.announce();
+    eventually("C hears B was removed", || !c.store.is_peer(&b_id).unwrap()).await;
+
+    let report = b.node.sync_all().await.unwrap();
+    let mut removed_by = report.removed_by.clone();
+    removed_by.sort();
+    assert_eq!(removed_by, ["A", "C"], "{report:?}");
+    assert_eq!(report.peers_failed, 0, "{report:?}");
+    assert!(b.store.peers(&b_id).unwrap().is_empty(), "B no longer lists them");
+    assert!(!b.store.is_peer(&a_id).unwrap() && !b.store.is_peer(&c_id).unwrap());
+    // B's next round asks them again, quietly: still removed, so still off the list, and
+    // nothing new to report.
+    let again = b.node.sync_all().await.unwrap();
+    assert!(again.removed_by.is_empty() && again.peers_failed == 0 && again.peers_ok == 0, "{again:?}");
+    assert!(b.store.peers(&b_id).unwrap().is_empty());
+
+    // B dropped them here only: A and C still trust each other and sync.
+    assert!(c.store.is_peer(&a_id).unwrap() && a.store.is_peer(&c_id).unwrap());
+    settle(&[&a, &c]).await;
+
+    // A device A has never paired with (it thinks it has) is refused, but not told it was
+    // removed, so it keeps A.
+    let d = Device::new("D", &mode).await;
+    d.sql(&format!("INSERT INTO peers(node_id, name, updated_at, device_id) VALUES('{a_id}', 'A', 1, 'x')"));
+    d.store.set_peer_addr(&a_id, &serde_json::to_string(&a.node.endpoint().addr()).unwrap()).unwrap();
+    let err = d.node.sync_peer(&a_id).await.unwrap_err();
+    assert!(!err.is::<super::RemovedUs>(), "{err:#}");
+    assert!(d.store.is_peer(&a_id).unwrap());
+
+    // Pairing B with A again: B is back in the group, and tries C again too.
+    b.pair_with(&a).await;
+    assert!(b.store.is_peer(&a_id).unwrap() && b.store.is_peer(&c_id).unwrap());
+    eventually("C trusts B again", || c.store.is_peer(&b_id).unwrap()).await;
+    settle(&[&a, &b, &c]).await;
+    assert_eq!(b.store.peers(&b_id).unwrap().len(), 2);
+
+    // A stale "removed": B marked C (say C hadn't heard of the re-pair yet) but C trusts B.
+    // B still accepts C, and C syncing with B puts C back on B's list.
+    b.store.mark_removed_me(&c_id).unwrap();
+    assert!(!b.store.is_peer(&c_id).unwrap());
+    c.node.sync_peer(&b_id).await.unwrap();
+    assert!(b.store.is_peer(&c_id).unwrap(), "C connecting clears the stale mark");
+    assert_eq!(b.store.peers(&b_id).unwrap().len(), 2);
+    // Or B's own Sync now does, by asking again; nothing is reported as removed.
+    b.store.mark_removed_me(&a_id).unwrap();
+    assert!(!b.store.is_peer(&a_id).unwrap());
+    let report = b.node.sync_all().await.unwrap();
+    assert!(report.removed_by.is_empty() && report.peers_failed == 0, "{report:?}");
+    assert!(b.store.is_peer(&a_id).unwrap(), "Sync now asks a stale remover again");
+    assert_eq!(b.store.peers(&b_id).unwrap().len(), 2);
+
+    for dev in [&a, &b, &c, &d] {
+        dev.node.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lan_tickets_are_single_use_and_strangers_are_refused() {
     let a = Device::new("A", &Mode::Lan).await;

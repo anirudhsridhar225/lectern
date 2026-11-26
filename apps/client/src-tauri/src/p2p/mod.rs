@@ -33,7 +33,7 @@ pub use blob::{BlobError, FetchStats};
 use code_pair::{CodePairHandler, CodePairing};
 pub use code_pair::{CodeSession, NearbyDevice, PairEvent};
 use iroh::{
-    endpoint::{presets, Connection},
+    endpoint::{presets, Connection, ConnectionError, VarInt},
     protocol::{AcceptError, ProtocolHandler, Router},
     Endpoint, EndpointAddr, EndpointId, RelayMode,
 };
@@ -49,6 +49,35 @@ const INVITE_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_PAIR_REQUEST: usize = 64 * 1024;
 /// Records per pull request.
 const PAGE: u32 = 500;
+/// QUIC close codes on the sync protocol: the caller isn't a paired device, or it was
+/// removed (a revocation is in force). Only `REMOVED` makes the caller drop this device.
+const CLOSE_NOT_PAIRED: u32 = 1;
+const CLOSE_REMOVED: u32 = 2;
+
+/// A sync failed because the other device removed this one (see `CLOSE_REMOVED`).
+#[derive(Debug)]
+pub struct RemovedUs;
+
+impl fmt::Display for RemovedUs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("that device removed this one")
+    }
+}
+
+impl std::error::Error for RemovedUs {}
+
+/// The other end closed `conn` saying it removed this device. A request that failed may
+/// have seen the stream error before the close itself arrived, so wait briefly for it.
+async fn removed_us(conn: &Connection) -> bool {
+    let reason = match conn.close_reason() {
+        Some(r) => r,
+        None => match tokio::time::timeout(Duration::from_secs(1), conn.closed()).await {
+            Ok(r) => r,
+            Err(_) => return false,
+        },
+    };
+    matches!(reason, ConnectionError::ApplicationClosed(c) if c.error_code == VarInt::from_u32(CLOSE_REMOVED))
+}
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct SyncReport {
@@ -59,6 +88,10 @@ pub struct SyncReport {
     /// Book files downloaded after the round (automatic download policy only).
     #[serde(default)]
     pub downloaded: usize,
+    /// Devices that said they had removed this one, by name. They are no longer listed
+    /// here (see `Store::mark_removed_me`).
+    #[serde(default)]
+    pub removed_by: Vec<String>,
 }
 
 /// Background work outside a user-started round, for handlers that don't hold the node.
@@ -170,6 +203,10 @@ impl Node {
                         Ok(n) => {
                             report.pulled = n;
                             report.peers_ok = 1;
+                        }
+                        // Said here too, or the peer would just vanish from the list.
+                        Err(e) if e.is::<RemovedUs>() => {
+                            report.removed_by.push(node.store.peer_name(&peer).ok().flatten().unwrap_or_default())
                         }
                         Err(_) => report.peers_failed = 1,
                     }
@@ -324,6 +361,9 @@ impl Node {
     async fn sync_peer_with(&self, node_id: &str, poke: bool) -> anyhow::Result<usize> {
         let result = self.sync_peer_inner(node_id, poke).await;
         self.store.record_attempt(node_id, result.as_ref().err().map(|e| format!("{e:#}")).as_deref())?;
+        if result.as_ref().is_err_and(|e| e.is::<RemovedUs>()) {
+            self.store.mark_removed_me(node_id)?;
+        }
         result
     }
 
@@ -334,6 +374,17 @@ impl Node {
         let conn = tokio::time::timeout(Duration::from_secs(20), self.connect_peer(node_id))
             .await
             .map_err(|_| anyhow::anyhow!("timed out connecting"))??;
+        match self.pull_and_poke(&conn, node_id, poke).await {
+            Ok(changed) => {
+                conn.close(0u32.into(), b"done");
+                Ok(changed)
+            }
+            Err(_) if removed_us(&conn).await => Err(RemovedUs.into()),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn pull_and_poke(&self, conn: &Connection, node_id: &str, poke: bool) -> anyhow::Result<usize> {
         let mut changed = 0;
         loop {
             anyhow::ensure!(self.store.is_peer(node_id)?, "not a paired device");
@@ -342,7 +393,7 @@ impl Node {
                 kinds: self.store.enabled_kinds()?,
                 limit: PAGE,
             };
-            let SyncResponse::Records { records, cursor, more } = request(&conn, &req).await? else {
+            let SyncResponse::Records { records, cursor, more } = request(conn, &req).await? else {
                 anyhow::bail!("unexpected response to pull");
             };
             changed += self.store.apply_page(node_id, &store::Page { records, cursor, more })?;
@@ -352,10 +403,9 @@ impl Node {
         }
         let seq = self.store.max_seq()?;
         if poke && seq > self.store.poked_seq(node_id)? {
-            let _: SyncResponse = request(&conn, &SyncRequest::Poke).await?;
+            let _: SyncResponse = request(conn, &SyncRequest::Poke).await?;
             self.store.set_poked_seq(node_id, seq)?;
         }
-        conn.close(0u32.into(), b"done");
         Ok(changed)
     }
 
@@ -381,7 +431,23 @@ impl Node {
                     report.pulled += n;
                     report.peers_ok += 1;
                 }
+                Err(e) if e.is::<RemovedUs>() => report.removed_by.push(peer.name),
                 Err(_) => report.peers_failed += 1,
+            }
+        }
+        // Ask the devices that said they removed this one again, quietly: the answer may
+        // have been stale (that device hadn't heard of a re-pair, or a code pairing raced
+        // its first sync). One that answers is back on the list; one that still says
+        // "removed", or can't be reached, stays off it without another message.
+        for node_id in self.store.removed_me_peers()? {
+            self.store.clear_removed_me(&node_id)?;
+            match self.sync_peer_inner(&node_id, true).await {
+                Ok(n) => {
+                    self.store.record_attempt(&node_id, None)?;
+                    report.pulled += n;
+                    report.peers_ok += 1;
+                }
+                Err(_) => self.store.mark_removed_me(&node_id)?,
             }
         }
         Ok(report)
@@ -500,14 +566,23 @@ impl fmt::Debug for SyncHandler {
 impl ProtocolHandler for SyncHandler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let remote = conn.remote_id().to_string();
-        if !self.store.is_peer(&remote).unwrap_or(false) {
-            conn.close(1u32.into(), b"not paired");
+        if !self.store.trusts(&remote).unwrap_or(false) {
+            // Say which: a device this one removed drops it on hearing so; one it has merely
+            // not paired with yet (say, mid-pairing) must not.
+            if self.store.is_revoked(&remote).unwrap_or(false) {
+                conn.close(CLOSE_REMOVED.into(), b"removed");
+            } else {
+                conn.close(CLOSE_NOT_PAIRED.into(), b"not paired");
+            }
             return Err(AcceptError::from(std::io::Error::other("not a paired device")));
         }
+        // It dials only devices it trusts: if it had said it removed this one, it has since
+        // heard of a re-pair, so list and dial it again.
+        let _ = self.store.clear_removed_me(&remote);
         let remote_id = remote.clone();
         serve(&conn, MAX_MESSAGE, None, |req: SyncRequest| {
             // Per request: the remote may be revoked while this connection is open.
-            anyhow::ensure!(self.store.is_peer(&remote_id)?, "not a paired device");
+            anyhow::ensure!(self.store.trusts(&remote_id)?, "not a paired device");
             match req {
                 SyncRequest::Pull { since, kinds, limit } => {
                     let page = self.store.serve_pull(&remote_id, since, &kinds, limit)?;

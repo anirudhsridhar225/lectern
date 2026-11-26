@@ -108,7 +108,8 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<
 ///   whenever a record changes here (a local edit, or a remote record that won LWW).
 ///   Peers pull "everything after seq N" from it. That is also how changes relay
 ///   transitively (A→B→C).
-/// - `peers` (synced, kind `peer`) and `peer_state` (local: address, pull cursor, last seen).
+/// - `peers` (synced, kind `peer`) and `peer_state` (local: address, pull cursor, last seen,
+///   and whether the peer removed this device).
 ///   `peers.revoked` / `peers.cleared` make revocation one-way under sync (see
 ///   `sync::peer_merge`).
 fn migrate_p2p(conn: &Connection) -> rusqlite::Result<()> {
@@ -145,6 +146,9 @@ fn migrate_p2p(conn: &Connection) -> rusqlite::Result<()> {
     // Phase 3: how the last sync reached each peer ('lan' | 'direct' | 'relay').
     if !has_column(conn, "peer_state", "path")? {
         conn.execute_batch("ALTER TABLE peer_state ADD COLUMN path TEXT NOT NULL DEFAULT ''")?;
+    }
+    if !has_column(conn, "peer_state", "removed_me")? {
+        conn.execute_batch("ALTER TABLE peer_state ADD COLUMN removed_me INTEGER NOT NULL DEFAULT 0")?;
     }
     if fresh {
         // Existing records predate the changelog: give each one a seq so peers get them.
@@ -208,7 +212,10 @@ const P2P_SCHEMA: &str = concat!(
         cursor INTEGER NOT NULL DEFAULT 0,
         poked_seq INTEGER NOT NULL DEFAULT 0,
         last_seen INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT NOT NULL DEFAULT ''
+        last_error TEXT NOT NULL DEFAULT '',
+        -- When this device learned the peer had removed it (ms; 0 = it hasn't). Local only:
+        -- the peer is no longer listed or dialed here until this device pairs again.
+        removed_me INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TRIGGER IF NOT EXISTS cl_feeds_ins AFTER INSERT ON feeds BEGIN "#,

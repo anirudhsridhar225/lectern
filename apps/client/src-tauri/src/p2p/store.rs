@@ -18,6 +18,15 @@ use crate::{
 /// Most records one pull returns, whatever the requester asks for.
 const MAX_PAGE: u32 = 1000;
 
+/// A device this one lists and dials: paired, not revoked, and it hasn't said it removed this
+/// device. `p` is the `peers` row. A peer that removed this device stays in `peers` as it
+/// was (its record is still synced); `peer_state.removed_me` only keeps it off the list and
+/// out of sync rounds. Incoming connections go by `Store::trusts`: the "removed" answer
+/// may be stale (that device may not have heard of a re-pair yet), and it heals the flag by
+/// connecting (see `clear_removed_me`).
+const LIVE_PEER: &str =
+    "p.deleted=0 AND NOT EXISTS(SELECT 1 FROM peer_state s WHERE s.node_id=p.node_id AND s.removed_me>0)";
+
 pub struct Store {
     db: Arc<Mutex<Connection>>,
     books_dir: PathBuf,
@@ -125,7 +134,7 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction()?;
         let trusted = tx
-            .query_row("SELECT 1 FROM peers WHERE node_id=?1 AND deleted=0", [peer], |_| Ok(()))
+            .query_row(&format!("SELECT 1 FROM peers p WHERE p.node_id=?1 AND {LIVE_PEER}"), [peer], |_| Ok(()))
             .optional()?
             .is_some();
         anyhow::ensure!(trusted, "not a paired device");
@@ -202,6 +211,10 @@ impl Store {
              ON CONFLICT(node_id) DO UPDATE SET cursor=0, poked_seq=0",
             [node_id],
         )?;
+        // Pairing again brings this device back into the group (it clears its revocation
+        // everywhere), so devices that had removed it are worth trying again. One that
+        // still refuses is marked again at the next sync.
+        db.execute("UPDATE peer_state SET removed_me=0, last_error='' WHERE removed_me>0", [])?;
         db.execute(
             "INSERT INTO peers(node_id, name, added_at, updated_at, device_id, deleted) VALUES(?1,?2,?3,?3,?4,0)
              ON CONFLICT(node_id) DO UPDATE SET name=?2, updated_at=?3, device_id=?4, deleted=0,
@@ -234,7 +247,18 @@ impl Store {
         Ok(())
     }
 
+    /// A device this one lists and dials (see `LIVE_PEER`).
     pub fn is_peer(&self, node_id: &str) -> anyhow::Result<bool> {
+        let found = self
+            .db()
+            .query_row(&format!("SELECT 1 FROM peers p WHERE p.node_id=?1 AND {LIVE_PEER}"), [node_id], |_| Ok(()))
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// A device whose connections this one accepts: paired and not revoked, whether or not
+    /// it said it removed this device.
+    pub fn trusts(&self, node_id: &str) -> anyhow::Result<bool> {
         let found = self
             .db()
             .query_row("SELECT 1 FROM peers WHERE node_id=?1 AND deleted=0", [node_id], |_| Ok(()))
@@ -242,14 +266,63 @@ impl Store {
         Ok(found.is_some())
     }
 
+    /// `node_id` connected to sync with this device, so it trusts this device after all
+    /// (it said "removed" before hearing of a re-pair): list and dial it again.
+    pub fn clear_removed_me(&self, node_id: &str) -> anyhow::Result<()> {
+        self.db().execute(
+            "UPDATE peer_state SET removed_me=0, last_error='' WHERE node_id=?1 AND removed_me>0",
+            [node_id],
+        )?;
+        Ok(())
+    }
+
+    /// Devices that said they removed this one but that it still trusts (no revocation
+    /// in force here): Sync now asks them again, in case that answer was stale.
+    pub fn removed_me_peers(&self) -> anyhow::Result<Vec<String>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT p.node_id FROM peers p JOIN peer_state s ON s.node_id=p.node_id
+             WHERE p.deleted=0 AND s.removed_me>0",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A paired device's name, if this device has a record of it.
+    pub fn peer_name(&self, node_id: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.db().query_row("SELECT name FROM peers WHERE node_id=?1", [node_id], |r| r.get(0)).optional()?)
+    }
+
+    /// This device removed `node_id` (or heard that another device did): a revocation is
+    /// in force. Not true of a device it has simply never paired with.
+    pub fn is_revoked(&self, node_id: &str) -> anyhow::Result<bool> {
+        let found = self
+            .db()
+            .query_row("SELECT 1 FROM peers WHERE node_id=?1 AND deleted=1", [node_id], |_| Ok(()))
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// `node_id` said it removed this device: stop listing and dialing it, here only.
+    /// Nothing is synced, so the other devices keep trusting it. Pairing again undoes it.
+    pub fn mark_removed_me(&self, node_id: &str) -> anyhow::Result<()> {
+        self.db().execute(
+            "INSERT INTO peer_state(node_id, removed_me) VALUES(?1, ?2)
+             ON CONFLICT(node_id) DO UPDATE SET removed_me=?2",
+            params![node_id, now_ms()],
+        )?;
+        Ok(())
+    }
+
     /// Paired devices other than `me`.
     pub fn peers(&self, me: &str) -> anyhow::Result<Vec<PeerInfo>> {
         let db = self.db();
-        let mut stmt = db.prepare(
+        let mut stmt = db.prepare(&format!(
             "SELECT p.node_id, p.name, p.added_at, COALESCE(s.last_seen, 0), COALESCE(s.last_error, '')
              FROM peers p LEFT JOIN peer_state s ON s.node_id=p.node_id
-             WHERE p.deleted=0 AND p.node_id<>?1 ORDER BY p.name COLLATE NOCASE",
-        )?;
+             WHERE {LIVE_PEER} AND p.node_id<>?1
+             ORDER BY p.name COLLATE NOCASE"
+        ))?;
         let rows = stmt.query_map([me], |r| {
             Ok(PeerInfo {
                 node_id: r.get(0)?,
