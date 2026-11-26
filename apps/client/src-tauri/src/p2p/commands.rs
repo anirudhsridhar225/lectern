@@ -50,7 +50,8 @@ pub async fn ensure_node(app: &AppHandle) -> anyhow::Result<Arc<Node>> {
         loop {
             match events.recv().await {
                 Ok(event) => {
-                    let done = matches!(event, super::PairEvent::Done { error: None, .. });
+                    let done =
+                        matches!(event, super::PairEvent::Done { error: None, .. } | super::PairEvent::Joined { .. });
                     let _ = handle.emit("p2p-pair", event);
                     if done {
                         let _ = handle.emit("p2p-synced", SyncReport::default());
