@@ -1,0 +1,412 @@
+name: Release
+
+# Builds the macOS .dmg and the unsigned iOS .ipa and publishes them as a GitHub Release.
+# See docs/releasing.md for the branch model and the maintainer steps.
+#
+#   push v* tag        build both, check them, publish the release for that tag
+#   workflow_dispatch  dry run: build both, check them, write the checksums to the job
+#                      summary, keep the files as workflow artifacts; never publishes
+#   pull_request       only when this file changes: the cheap Linux preflight. The macOS
+#                      jobs are skipped (macOS minutes cost 10x on a private repo). The PR
+#                      trigger also registers the workflow so `gh workflow run release.yml
+#                      --ref <branch>` works before it is merged.
+#
+# No Apple secrets are needed. The .dmg is ad-hoc signed (bundle.macOS.signingIdentity "-")
+# and not notarized; the .ipa is unsigned and meant for AltStore/Sideloadly, which re-sign
+# it. The commented-out env blocks below show where signing would go.
+#
+# No Rust build cache on purpose: tag runs can't restore caches saved on other branches,
+# and release artifacts should come from clean builds anyway (nor should a cache that
+# another ref wrote feed a release). For the same reason setup-node's cache is off.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release.yml]
+
+permissions:
+  contents: read
+
+# Never cancel a release half-way (a cancelled publish can leave a release with only some
+# of its files); a second run for the same ref waits instead.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  NODE_VERSION: "22"
+
+jobs:
+  preflight:
+    name: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # All branches, so a tag can be checked against the release/* branches.
+          fetch-depth: 0
+
+      - name: Check versions, release notes and tag
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tauri=apps/client/src-tauri
+          version=$(jq -r .version "$tauri/tauri.conf.json")
+          cargo=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["version"])' "$tauri/Cargo.toml")
+          npm=$(jq -r .version apps/client/package.json)
+          # The Xcode project's version (project.yml is what `tauri ios init` regenerates from).
+          ios=$(sed -nE 's/^[[:space:]]*CFBundleShortVersionString:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$tauri/gen/apple/project.yml")
+
+          echo "tauri.conf.json:          $version"
+          echo "src-tauri/Cargo.toml:     $cargo"
+          echo "apps/client/package.json: $npm"
+          echo "gen/apple/project.yml:    $ios"
+
+          fail=0
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error file=$tauri/tauri.conf.json::version '$version' is not X.Y.Z[-pre]"; fail=1
+          fi
+          [[ $cargo == "$version" ]] || { echo "::error file=$tauri/Cargo.toml::version $cargo, tauri.conf.json has $version"; fail=1; }
+          [[ $npm == "$version" ]] || { echo "::error file=apps/client/package.json::version $npm, tauri.conf.json has $version"; fail=1; }
+          [[ $ios == "$version" ]] || { echo "::error file=$tauri/gen/apple/project.yml::CFBundleShortVersionString '$ios', tauri.conf.json has $version"; fail=1; }
+
+          notes="docs/releases/$version.md"
+          if [[ ! -s $notes ]]; then
+            echo "::error::$notes (the release notes) is missing or empty"; fail=1
+          fi
+
+          publish=false
+          if [[ $EVENT == push && $REF_TYPE == tag ]]; then
+            publish=true
+            if [[ $REF_NAME != "v$version" ]]; then
+              echo "::error::tag $REF_NAME does not match the app version: expected v$version"; fail=1
+            fi
+            commit=$(git rev-parse "refs/tags/$REF_NAME^{commit}")
+            branches=$(git branch -r --contains "$commit" --list 'origin/release/*')
+            if [[ -z $branches ]]; then
+              echo "::error::$REF_NAME ($commit) is not on any release/* branch; tag releases from release/X.Y.Z"; fail=1
+            else
+              echo "$REF_NAME ($commit) is on:"; echo "$branches"
+            fi
+          fi
+
+          (( fail == 0 )) || exit 1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Version $version, publish: $publish" >> "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    name: macOS dmg
+    needs: preflight
+    if: ${{ github.event_name != 'pull_request' }}
+    # The xcode-27 image (macOS 27, public preview) is the only GitHub image with Xcode 27,
+    # which is what the app is built and tested with locally. The GA alternative is
+    # `macos-26` with Xcode_26.6 (iOS 26.5 SDK), which should also work (the project's
+    # objectVersion 77 needs Xcode 16+; iOS minimum is 15.0) but is untested.
+    runs-on: xcode-27
+    # Two release builds (arm64 + x86_64) with LTO and codegen-units=1, from cold.
+    timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      VERSION: ${{ needs.preflight.outputs.version }}
+      # Signing and notarization hooks (read by `tauri build`, they override the ad-hoc
+      # bundle.macOS.signingIdentity). Add the secrets, uncomment, and drop the
+      # "Signature=adhoc" check in the verify step:
+      # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}                   # base64 .p12 (Developer ID Application)
+      # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}         # "Developer ID Application: Name (TEAMID)"
+      # APPLE_ID: ${{ secrets.APPLE_ID }}                                     # notarization (or the APPLE_API_KEY /
+      # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}                         # APPLE_API_ISSUER / APPLE_API_KEY_PATH
+      # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}                           # App Store Connect API key trio)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default stable
+          rustc --version
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # On by default when package.json names a package manager; see the top comment.
+          package-manager-cache: false
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      # CI=true makes the DMG step skip its Finder/AppleScript window styling, which needs
+      # a GUI session. `-- --locked`: fail rather than resolve a different Cargo.lock.
+      - name: Build universal app and dmg
+        working-directory: apps/client
+        env:
+          CI: "true"
+        run: pnpm tauri build --ci --target universal-apple-darwin --bundles dmg -- --locked
+
+      - name: Verify the dmg
+        run: |
+          set -euo pipefail
+          bundle=target/universal-apple-darwin/release/bundle
+          dmg="$bundle/dmg/Lectern_${VERSION}_universal.dmg"
+          ls -l "$bundle/dmg"
+          test -f "$dmg"
+
+          mnt=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$dmg"
+          trap 'hdiutil detach "$mnt" || true' EXIT
+          app="$mnt/Lectern.app"
+          test -d "$app"
+          ls -la "$mnt"
+
+          plist="$app/Contents/Info.plist"
+          short=$(plutil -extract CFBundleShortVersionString raw "$plist")
+          exe=$(plutil -extract CFBundleExecutable raw "$plist")
+          [[ $short == "$VERSION" ]] || { echo "::error::app version $short, expected $VERSION"; exit 1; }
+
+          archs=$(lipo -archs "$app/Contents/MacOS/$exe")
+          echo "architectures: $archs"
+          [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]] || { echo "::error::not universal: $archs"; exit 1; }
+
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | tee codesign.txt
+          grep -q '^Signature=adhoc$' codesign.txt || { echo "::error::expected an ad-hoc signature"; exit 1; }
+
+          mkdir -p dist
+          cp "$dmg" dist/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lectern-macos
+          path: dist/Lectern_*_universal.dmg
+          if-no-files-found: error
+          retention-days: 5
+
+  ios:
+    name: iOS ipa
+    needs: preflight
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: xcode-27 # see the macos job
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      VERSION: ${{ needs.preflight.outputs.version }}
+      # Signing hooks for a real (App Store / TestFlight / ad-hoc) build, read by
+      # `tauri ios build`. Add the secrets, uncomment, drop `--no-sign` below and pass a
+      # real `--export-method` (app-store-connect or release-testing):
+      # APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+      # APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}                # App Store Connect API key ID
+      # APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      # APPLE_API_KEY_PATH: ...                                    # write the .p8 secret to a file first
+      # IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}            # optional manual signing: base64 .p12,
+      # IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+      # IOS_MOBILE_PROVISION: ${{ secrets.IOS_MOBILE_PROVISION }}  # and a base64 provisioning profile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios
+          rustup default stable
+          rustc --version
+
+      # Xcode 26+ refuses every iOS build, device builds included, with "Xcode Simulator
+      # SDK … is not installed" unless the simulator runtime matching the SDK is present
+      # (docs/ios.md), and `tauri ios build` checks for one too. The image normally ships it;
+      # download it only if it is missing (several GB, slow).
+      - name: iOS platform
+        run: |
+          set -euo pipefail
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1,2)
+          echo "iPhoneOS SDK: $sdk"
+          xcrun simctl list runtimes
+          if ! xcrun simctl list runtimes --json | jq -e --arg v "$sdk" \
+              '[.runtimes[] | select(.platform == "iOS" and .isAvailable and ((.version | split(".")[0:2] | join(".")) == $v))] | length > 0' >/dev/null; then
+            echo "::warning::iOS $sdk simulator runtime missing; downloading it"
+            xcodebuild -downloadPlatform iOS
+          fi
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # On by default when package.json names a package manager; see the top comment.
+          package-manager-cache: false
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      # `--no-sign` archives with code signing disabled (no team or certificate needed)
+      # and zips Products/Applications/Lectern.app from the .xcarchive into
+      # Payload/Lectern.app, i.e. an unsigned .ipa. It skips the separate build and
+      # export steps, so the Rust code is compiled once. The Xcode project is used as
+      # checked in (gen/apple); the CLI only rewrites Info.plist and the version.
+      - name: Build unsigned ipa
+        working-directory: apps/client
+        env:
+          CI: "true"
+        run: |
+          set -euo pipefail
+          marker=$(mktemp)
+          pnpm tauri ios build --ci --target aarch64 --no-sign -- --locked
+          ipa=src-tauri/gen/apple/build/arm64/Lectern.ipa
+          # Guard against picking up a stale file: it must come from this build.
+          [[ -f $ipa && $ipa -nt $marker ]] || { echo "::error::$ipa missing or not from this build"; exit 1; }
+          mkdir -p ../../dist
+          cp "$ipa" "../../dist/Lectern_${VERSION}_iOS_unsigned.ipa"
+
+      - name: Verify the ipa
+        run: |
+          set -euo pipefail
+          ipa="dist/Lectern_${VERSION}_iOS_unsigned.ipa"
+          ls -l "$ipa"
+          # sed, not head: head exits early and pipefail would fail the step on SIGPIPE.
+          unzip -l "$ipa" | sed -n '1,20p'
+
+          # Everything under Payload/, with the app at Payload/Lectern.app.
+          if unzip -Z1 "$ipa" | grep -v '^Payload/'; then
+            echo "::error::entries outside Payload/"; exit 1
+          fi
+          unzip -Z1 "$ipa" | grep -x 'Payload/Lectern.app/Info.plist'
+
+          out=$(mktemp -d)
+          unzip -q "$ipa" -d "$out"
+          app="$out/Payload/Lectern.app"
+          plist="$app/Info.plist"
+          id=$(plutil -extract CFBundleIdentifier raw "$plist")
+          short=$(plutil -extract CFBundleShortVersionString raw "$plist")
+          exe=$(plutil -extract CFBundleExecutable raw "$plist")
+          minos=$(plutil -extract MinimumOSVersion raw "$plist")
+          echo "id=$id version=$short executable=$exe minimum iOS=$minos"
+          [[ $id == app.lectern.reader ]] || { echo "::error::bundle id $id"; exit 1; }
+          [[ $short == "$VERSION" ]] || { echo "::error::app version $short, expected $VERSION"; exit 1; }
+
+          archs=$(lipo -archs "$app/$exe")
+          echo "architectures: $archs"
+          [[ $archs == arm64 ]] || { echo "::error::expected arm64 only, got $archs"; exit 1; }
+          # Built for the device, not the simulator (Mach-O platform 2 = IOS).
+          vtool -show-build "$app/$exe" | tee build.txt
+          grep -qE '^[[:space:]]*platform IOS$' build.txt || { echo "::error::not an iOS device binary"; exit 1; }
+          # Informational: at most the linker's ad-hoc signature, no provisioning profile.
+          if ! codesign -dv "$app" 2>&1; then echo "(no code signature on the bundle)"; fi
+          [[ ! -e $app/embedded.mobileprovision ]] || { echo "::error::unexpected provisioning profile"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lectern-ios
+          path: dist/Lectern_*_iOS_unsigned.ipa
+          if-no-files-found: error
+          retention-days: 5
+
+  # Runs on tags and on dry runs alike, so the dry run exercises the exact checksum code
+  # that a release uses. Read-only; `publish` is the only job that can write.
+  checksums:
+    name: checksums
+    needs: [preflight, macos, ios]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lectern-*
+          path: dist
+          merge-multiple: true
+
+      - name: SHA256SUMS.txt
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          files=("Lectern_${VERSION}_universal.dmg" "Lectern_${VERSION}_iOS_unsigned.ipa")
+          ls -l
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          {
+            echo "### Lectern $VERSION"
+            echo
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lectern-checksums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    name: publish
+    needs: [preflight, macos, ios, checksums]
+    if: ${{ needs.preflight.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release and upload its files
+    steps:
+      # For the release notes at the tagged commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lectern-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          files=(
+            "dist/Lectern_${VERSION}_universal.dmg"
+            "dist/Lectern_${VERSION}_iOS_unsigned.ipa"
+            dist/SHA256SUMS.txt
+          )
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+          # Re-runnable: a release left behind by an earlier attempt gets its files replaced.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists; replacing its files"
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            prerelease=()
+            [[ $VERSION == *-* ]] && prerelease=(--prerelease)
+            gh release create "$TAG" "${files[@]}" \
+              --verify-tag \
+              --title "Lectern $VERSION" \
+              --notes-file "docs/releases/$VERSION.md" \
+              "${prerelease[@]}"
+          fi
+          gh release view "$TAG" --json url,assets --jq '.url, (.assets[] | "  \(.name)  \(.size) bytes")'
