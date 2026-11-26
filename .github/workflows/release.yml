@@ -4,8 +4,9 @@ name: Release
 # See docs/releasing.md for the branch model and the maintainer steps.
 #
 #   push v* tag        build both, check them, publish the release for that tag
-#   workflow_dispatch  dry run: build both, check them, write the checksums to the job
-#                      summary, keep the files as workflow artifacts; never publishes
+#   workflow_dispatch  dry run: build both (or one, see the `targets` input), check them,
+#                      write the checksums to the job summary, keep the files as workflow
+#                      artifacts; never publishes
 #   pull_request       only when this file changes: the cheap Linux preflight. The macOS
 #                      jobs are skipped (macOS minutes cost 10x on a private repo). The PR
 #                      trigger also registers the workflow so `gh workflow run release.yml
@@ -15,13 +16,21 @@ name: Release
 # and not notarized; the .ipa is unsigned and meant for AltStore/Sideloadly, which re-sign
 # it. The commented-out env blocks below show where signing would go.
 #
-# No Rust build cache on purpose: tag runs can't restore caches saved on other branches,
-# and release artifacts should come from clean builds anyway (nor should a cache that
-# another ref wrote feed a release). For the same reason setup-node's cache is off.
+# No build caches on purpose (no Rust cache, setup-node's cache off): release files should
+# come from clean, reproducible builds, and in a workflow that publishes, restoring a cache
+# that another run wrote is a cache-poisoning risk (zizmor's cache-poisoning audit). A tag
+# run could restore caches saved on the default branch, so leaving caching out is the only
+# way to keep them out.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      targets:
+        description: Platforms to build in this dry run (tag pushes always build both)
+        type: choice
+        options: [both, macos, ios]
+        default: both
   pull_request:
     paths: [.github/workflows/release.yml]
 
@@ -47,6 +56,8 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       publish: ${{ steps.check.outputs.publish }}
+      macos: ${{ steps.check.outputs.macos }}
+      ios: ${{ steps.check.outputs.ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +71,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          TARGETS: ${{ inputs.targets }}
         run: |
           set -euo pipefail
           tauri=apps/client/src-tauri
@@ -87,30 +99,50 @@ jobs:
             echo "::error::$notes (the release notes) is missing or empty"; fail=1
           fi
 
+          # Which platforms to build: none on pull_request (preflight only), both on a tag,
+          # and on a dry run whatever the `targets` input says.
           publish=false
+          case $EVENT in
+            pull_request) macos=false; ios=false ;;
+            workflow_dispatch)
+              case ${TARGETS:-both} in
+                both) macos=true; ios=true ;;
+                macos) macos=true; ios=false ;;
+                ios) macos=false; ios=true ;;
+                *) echo "::error::unknown targets '$TARGETS'"; exit 1 ;;
+              esac ;;
+            *) macos=true; ios=true ;;
+          esac
+
           if [[ $EVENT == push && $REF_TYPE == tag ]]; then
             publish=true
             if [[ $REF_NAME != "v$version" ]]; then
               echo "::error::tag $REF_NAME does not match the app version: expected v$version"; fail=1
             fi
+            # Any release/* branch, not release/$version: patch releases are tagged from the
+            # branch of their minor line (v0.1.1 comes from release/0.1.0).
             commit=$(git rev-parse "refs/tags/$REF_NAME^{commit}")
             branches=$(git branch -r --contains "$commit" --list 'origin/release/*')
             if [[ -z $branches ]]; then
-              echo "::error::$REF_NAME ($commit) is not on any release/* branch; tag releases from release/X.Y.Z"; fail=1
+              echo "::error::$REF_NAME ($commit) is not on any release/* branch; tag releases from a release branch"; fail=1
             else
               echo "$REF_NAME ($commit) is on:"; echo "$branches"
             fi
           fi
 
           (( fail == 0 )) || exit 1
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "publish=$publish" >> "$GITHUB_OUTPUT"
-          echo "Version $version, publish: $publish" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "version=$version"
+            echo "publish=$publish"
+            echo "macos=$macos"
+            echo "ios=$ios"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version $version, build macOS: $macos, iOS: $ios, publish: $publish" >> "$GITHUB_STEP_SUMMARY"
 
   macos:
     name: macOS dmg
     needs: preflight
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ needs.preflight.outputs.macos == 'true' }}
     # The xcode-27 image (macOS 27, public preview) is the only GitHub image with Xcode 27,
     # which is what the app is built and tested with locally. The GA alternative is
     # `macos-26` with Xcode_26.6 (iOS 26.5 SDK), which should also work (the project's
@@ -154,12 +186,11 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
-      # CI=true makes the DMG step skip its Finder/AppleScript window styling, which needs
-      # a GUI session. `-- --locked`: fail rather than resolve a different Cargo.lock.
+      # Actions sets CI=true, which makes the DMG step skip its Finder/AppleScript window
+      # styling (that needs a GUI session). `-- --locked`: fail rather than resolve a
+      # different Cargo.lock.
       - name: Build universal app and dmg
         working-directory: apps/client
-        env:
-          CI: "true"
         run: pnpm tauri build --ci --target universal-apple-darwin --bundles dmg -- --locked
 
       - name: Verify the dmg
@@ -203,7 +234,7 @@ jobs:
   ios:
     name: iOS ipa
     needs: preflight
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ needs.preflight.outputs.ios == 'true' }}
     runs-on: xcode-27 # see the macos job
     timeout-minutes: 90
     env:
@@ -266,8 +297,6 @@ jobs:
       # checked in (gen/apple); the CLI only rewrites Info.plist and the version.
       - name: Build unsigned ipa
         working-directory: apps/client
-        env:
-          CI: "true"
         run: |
           set -euo pipefail
           marker=$(mktemp)
@@ -322,10 +351,16 @@ jobs:
           retention-days: 5
 
   # Runs on tags and on dry runs alike, so the dry run exercises the exact checksum code
-  # that a release uses. Read-only; `publish` is the only job that can write.
+  # that a release uses. Read-only; `publish` is the only job that can write. A dry run
+  # can build one platform (the `targets` input), so this runs when the jobs that were
+  # asked for succeeded and the others were skipped.
   checksums:
     name: checksums
     needs: [preflight, macos, ios]
+    if: >-
+      ${{ !cancelled() && needs.preflight.result == 'success'
+      && (needs.macos.result == 'success' || needs.ios.result == 'success')
+      && needs.macos.result != 'failure' && needs.ios.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -339,9 +374,15 @@ jobs:
         working-directory: dist
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
+          BUILD_MACOS: ${{ needs.preflight.outputs.macos }}
+          BUILD_IOS: ${{ needs.preflight.outputs.ios }}
         run: |
           set -euo pipefail
-          files=("Lectern_${VERSION}_universal.dmg" "Lectern_${VERSION}_iOS_unsigned.ipa")
+          # Exactly the files the preflight said to build; a missing one fails here.
+          files=()
+          [[ $BUILD_MACOS != true ]] || files+=("Lectern_${VERSION}_universal.dmg")
+          [[ $BUILD_IOS != true ]] || files+=("Lectern_${VERSION}_iOS_unsigned.ipa")
+          (( ${#files[@]} > 0 )) || { echo "::error::nothing was built"; exit 1; }
           ls -l
           sha256sum "${files[@]}" > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
@@ -360,6 +401,8 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
+  # Tag pushes only. The implicit success() means every job in `needs` succeeded, and
+  # preflight builds both platforms on a tag; the step below also insists on both files.
   publish:
     name: publish
     needs: [preflight, macos, ios, checksums]
@@ -389,24 +432,35 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
-          files=(
-            "dist/Lectern_${VERSION}_universal.dmg"
-            "dist/Lectern_${VERSION}_iOS_unsigned.ipa"
-            dist/SHA256SUMS.txt
-          )
+          dmg="Lectern_${VERSION}_universal.dmg"
+          ipa="Lectern_${VERSION}_iOS_unsigned.ipa"
+          files=("dist/$dmg" "dist/$ipa" dist/SHA256SUMS.txt)
+          for f in "${files[@]}"; do
+            [[ -s $f ]] || { echo "::error::$f is missing"; exit 1; }
+          done
+          # The checksums must cover exactly the two builds, and match them.
+          listed=$(awk '{print $2}' dist/SHA256SUMS.txt | sort | tr '\n' ' ')
+          expected=$(printf '%s\n' "$dmg" "$ipa" | sort | tr '\n' ' ')
+          [[ $listed == "$expected" ]] || { echo "::error::SHA256SUMS.txt lists '$listed', expected '$expected'"; exit 1; }
           (cd dist && sha256sum -c SHA256SUMS.txt)
 
-          # Re-runnable: a release left behind by an earlier attempt gets its files replaced.
+          title="Lectern $VERSION"
+          notes="docs/releases/$VERSION.md"
+          prerelease=false
+          if [[ $VERSION == *-* ]]; then prerelease=true; fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG exists; replacing its files"
+            # Re-run after a partial failure: replace the files, then finish the release
+            # (published, not a draft, with the title and notes from the tagged commit).
+            echo "Release $TAG exists; replacing its files and completing it"
             gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --draft=false --prerelease="$prerelease" \
+              --title "$title" --notes-file "$notes"
           else
-            prerelease=()
-            [[ $VERSION == *-* ]] && prerelease=(--prerelease)
             gh release create "$TAG" "${files[@]}" \
               --verify-tag \
-              --title "Lectern $VERSION" \
-              --notes-file "docs/releases/$VERSION.md" \
-              "${prerelease[@]}"
+              --title "$title" \
+              --notes-file "$notes" \
+              --prerelease="$prerelease"
           fi
-          gh release view "$TAG" --json url,assets --jq '.url, (.assets[] | "  \(.name)  \(.size) bytes")'
+          gh release view "$TAG" --json url,isDraft,assets --jq '.url, "draft: \(.isDraft)", (.assets[] | "  \(.name)  \(.size) bytes")'
