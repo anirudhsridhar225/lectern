@@ -38,6 +38,12 @@
           pairError = "";
           compare = { session: e.session, name: e.name, code: e.code, host: true, waiting: false };
         }
+      } else if (e.type === "joined") {
+        // The other device used the key (QR code or pasted) that "Pair a device" shows. A key
+        // stays valid after the sheet closes, so this can come later too.
+        if (!compare) inviteOpen = false;
+        toast(`Paired with ${e.name || "your device"}`, "success");
+        load();
       } else if (compare?.session === e.session) {
         if (e.error) {
           compare = null;
@@ -98,7 +104,6 @@
   let invite = $state.raw<Invite | null>(null);
   let inviteOpen = $state(false);
   let inviteBusy = $state(false);
-  let peersAtInvite = 0;
   const remaining = $derived(invite ? Math.max(0, invite.expires_at - now) : 0);
   const expired = $derived(!!invite && remaining === 0);
 
@@ -115,7 +120,6 @@
   }
 
   async function openInvite() {
-    peersAtInvite = peers.length;
     invite = null;
     compare = null;
     pairError = "";
@@ -129,23 +133,6 @@
     if (!inviteOpen) return;
     api.p2pSetPairingOpen(true).catch((e) => (pairError = errMsg(e)));
     return () => { api.p2pSetPairingOpen(false).catch(() => {}); };
-  });
-
-  // While the key is showing, watch for the other device to join with it.
-  $effect(() => {
-    if (!inviteOpen) return;
-    const t = setInterval(async () => {
-      const s = await api.p2pStatus().catch(() => null);
-      if (!s) return;
-      status = s;
-      // Code pairing reports its own result.
-      if (!compare && s.peers.length > peersAtInvite) {
-        const joined = s.peers.reduce((a, b) => (a.added_at > b.added_at ? a : b));
-        inviteOpen = false;
-        toast(`Paired with ${joined.name || "your device"}`, "success");
-      }
-    }, 2000);
-    return () => clearInterval(t);
   });
 
   async function copyTicket() {
@@ -494,7 +481,15 @@
   .join .scan { width: 100%; margin-top: 10px; }
   .join .err { display: flex; gap: 6px; align-items: flex-start; margin-top: 10px; }
   .link { font: inherit; color: var(--accent); text-decoration: underline; }
-  .err { display: flex; gap: 6px; align-items: flex-start; color: var(--accent); }
+  .err { display: flex; gap: 6px; align-items: flex-start; margin-top: 4px; color: var(--accent); user-select: text; word-break: break-word; }
+  /* SettingsView styles these for the page (.wrap :global), but the dialogs below render in
+     <body>, outside it, so they carry their own copy. */
+  .hint { margin: 0; color: var(--fg-muted); font-size: 13.5px; line-height: 1.5; }
+  .btn.small { padding: 4px 10px; font-size: 13px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+  @media (max-width: 899px) {
+    .buttons > .btn { flex: 1; }
+  }
   .invite .err { width: 100%; }
 
   .compare { display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center; }
