@@ -278,7 +278,7 @@
   .scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .38); backdrop-filter: blur(2px); transition: opacity .26s var(--ease); }
   .dialog {
     position: relative; width: min(var(--w), 100%); min-width: 0; max-height: calc(100% - 48px); display: flex; flex-direction: column;
-    background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-l); box-shadow: var(--shadow), 0 24px 64px rgba(0,0,0,.18);
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-l); box-shadow: var(--shadow);
     user-select: none;
   }
   header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 14px 4px 20px; }
@@ -302,7 +302,7 @@
   .sheet header { padding-top: 22px; touch-action: none; position: relative; }
   .sheet header::before {
     content: ""; position: absolute; top: 8px; left: 50%; width: 36px; height: 4px; margin-left: -18px;
-    border-radius: 2px; background: var(--border);
+    border-radius: var(--radius-s); background: var(--border);
   }
   .sheet .body { overscroll-behavior: contain; }
   .sheet footer > :global(*) { flex: 1; }

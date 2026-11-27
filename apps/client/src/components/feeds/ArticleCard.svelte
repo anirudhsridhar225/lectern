@@ -58,8 +58,8 @@
     border-radius: var(--radius-m); cursor: default; transition: background .12s;
   }
   .card:hover { background: var(--bg-hover); }
-  .card.selected { background: var(--accent-soft); }
-  .dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; }
+  .card.selected { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+  .dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: var(--radius-s); }
   .dot.on { background: var(--accent); }
   .main { flex: 1; min-width: 0; }
   .meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-muted); }
@@ -80,7 +80,7 @@
   .side { flex: none; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 6px; }
   .thumb { width: 72px; height: 72px; object-fit: cover; border-radius: var(--radius-s); background: var(--bg-sunken); }
   .star {
-    display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--fg-faint);
+    display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-s); color: var(--fg-faint);
     opacity: 0; transition: opacity .12s, color .12s;
   }
   .star.on { opacity: 1; color: var(--star); }

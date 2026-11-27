@@ -1,38 +1,53 @@
-/* Design tokens shared by every component. Use these variables; do not hardcode colors. */
+/* Design tokens shared by every component. Use these variables; do not hardcode colors.
+   The look is monochrome and flat: black ink on white (inverted in dark), square corners,
+   1px borders instead of shadows. --accent is the ink itself, so the only hues are --danger
+   and --star. Whatever --accent colours must not rely on hue to stand out (underline links). */
 :root {
   --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-read: "Literata", "Iowan Old Style", "Charter", Georgia, serif;
-  --radius-s: 6px; --radius-m: 10px; --radius-l: 16px;
+  /* Square corners everywhere. Round the whole app from here; only spinners set their
+     own shape. */
+  --radius-s: 0px; --radius-m: 0px; --radius-l: 0px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --sidebar-w: 264px;
   --list-w: 380px;
   --ease: cubic-bezier(.2,.7,.2,1);
-
-  --bg: #f7f6f3; --bg-elev: #ffffff; --bg-sunken: #efede8; --bg-hover: rgba(0,0,0,.045);
-  --fg: #1d1c1a; --fg-muted: #6b6862; --fg-faint: #9c9890;
-  --border: rgba(0,0,0,.08);
-  --accent: #c2410c; --accent-fg: #fff; --accent-soft: rgba(194,65,12,.1);
+}
+/* Colours. The app's theme is data-theme on <html>. The .theme-* classes give a subtree (the
+   EPUB reader) a different theme than the app; they are classes, not the attribute, because
+   feed articles render in this document and the sanitizer strips class but not data-*.
+   All three blocks must define the same tokens; tests/theme.test.mjs checks that and their
+   contrast. */
+:root, .theme-light {
+  --bg: #ffffff; --bg-elev: #ffffff; --bg-sunken: #f2f2f2; --bg-hover: rgba(0,0,0,.05);
+  --fg: #000000; --fg-muted: #666666; --fg-faint: #8f8f8f;
+  --border: #eaeaea;
+  --accent: #000000; --accent-fg: #ffffff; --accent-soft: rgba(0,0,0,.07);
+  --danger: #cb2a2f; --danger-fg: #ffffff; --danger-soft: rgba(203,42,47,.1);
   --star: #d97706;
-  --shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.06);
+  /* Floating layers only (dialogs, menus, toasts, drawers). Everything else is flat. */
+  --shadow: 0 8px 24px rgba(0,0,0,.08);
   color-scheme: light;
 }
-:root[data-theme="dark"] {
-  --bg: #141413; --bg-elev: #1c1c1a; --bg-sunken: #0f0f0e; --bg-hover: rgba(255,255,255,.05);
-  --fg: #ecebe7; --fg-muted: #a09d96; --fg-faint: #6d6a64;
-  --border: rgba(255,255,255,.08);
-  --accent: #fb923c; --accent-fg: #1a0f07; --accent-soft: rgba(251,146,60,.14);
+:root[data-theme="dark"], .theme-dark {
+  --bg: #000000; --bg-elev: #0a0a0a; --bg-sunken: #1a1a1a; --bg-hover: rgba(255,255,255,.08);
+  --fg: #ededed; --fg-muted: #a1a1a1; --fg-faint: #707070;
+  --border: #2a2a2a;
+  --accent: #ffffff; --accent-fg: #000000; --accent-soft: rgba(255,255,255,.1);
+  --danger: #ff6166; --danger-fg: #000000; --danger-soft: rgba(255,97,102,.14);
   --star: #fbbf24;
-  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35);
+  --shadow: 0 8px 24px rgba(0,0,0,.5);
   color-scheme: dark;
 }
-:root[data-theme="sepia"] {
-  --bg: #f4ecd8; --bg-elev: #fbf5e6; --bg-sunken: #ebe1c8; --bg-hover: rgba(91,70,54,.06);
+:root[data-theme="sepia"], .theme-sepia {
+  --bg: #f4ecd8; --bg-elev: #fbf5e6; --bg-sunken: #ebe1c8; --bg-hover: rgba(59,47,37,.06);
   --fg: #3b2f25; --fg-muted: #7a6656; --fg-faint: #a69280;
-  --border: rgba(91,70,54,.14);
-  --accent: #a0522d; --accent-fg: #fff; --accent-soft: rgba(160,82,45,.12);
+  --border: #ddd0b3;
+  --accent: #3b2f25; --accent-fg: #fbf5e6; --accent-soft: rgba(59,47,37,.1);
+  --danger: #b3261e; --danger-fg: #ffffff; --danger-soft: rgba(179,38,30,.1);
   --star: #b7791f;
-  --shadow: 0 1px 2px rgba(91,70,54,.08), 0 8px 24px rgba(91,70,54,.1);
+  --shadow: 0 8px 24px rgba(59,47,37,.1);
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -45,6 +60,6 @@ body {
 }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 input, textarea, select { font: inherit; color: inherit; }
-a { color: var(--accent); }
-::selection { background: var(--accent-soft); }
+a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+::selection { background: color-mix(in srgb, var(--fg) 20%, transparent); }
 .scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; }

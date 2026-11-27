@@ -98,7 +98,7 @@
     animation: spin .8s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .err-icon { width: 64px; height: 64px; display: grid; place-items: center; border-radius: 20px; background: var(--accent-soft); color: var(--accent); }
+  .err-icon { width: 64px; height: 64px; display: grid; place-items: center; border-radius: var(--radius-l); background: var(--danger-soft); color: var(--danger); }
   h2 { margin: 18px 0 6px; font-size: 19px; font-weight: 650; }
   p { margin: 0 0 8px; color: var(--fg-muted); line-height: 1.5; user-select: text; overflow-wrap: anywhere; }
   .hint { font-size: 13px; color: var(--fg-faint); }

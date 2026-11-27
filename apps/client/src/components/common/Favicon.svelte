@@ -31,7 +31,7 @@
 <style>
   .fav {
     position: relative; flex: none; display: inline-grid; place-items: center;
-    border-radius: 22%; overflow: hidden;
+    border-radius: var(--radius-m); overflow: hidden;
   }
   .letter {
     position: absolute; inset: 0; display: grid; place-items: center;

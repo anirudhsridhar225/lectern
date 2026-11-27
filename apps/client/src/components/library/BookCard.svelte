@@ -73,11 +73,11 @@
   .faint { color: var(--fg-faint); }
   .badge {
     font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
-    padding: 2px 6px; border-radius: 4px; background: var(--bg-sunken); color: var(--fg-muted); flex: none;
+    padding: 2px 6px; border-radius: var(--radius-s); background: var(--bg-sunken); color: var(--fg-muted); flex: none;
     border: 1px solid var(--border);
   }
   .progress-row { display: flex; align-items: center; gap: 8px; margin-top: 7px; min-height: 18px; }
-  .bar { flex: 1; height: 4px; border-radius: 4px; background: var(--bg-sunken); overflow: hidden; min-width: 24px; }
+  .bar { flex: 1; height: 4px; border-radius: var(--radius-s); background: var(--bg-sunken); overflow: hidden; min-width: 24px; }
   .bar span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
   .pct { font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; flex: none; }
   .newtag { font-size: 12px; font-weight: 600; color: var(--accent); }
@@ -91,7 +91,7 @@
   .grid .title { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;  }
   .grid .progress-row .bar { max-width: 100%; }
   .more {
-    position: absolute; width: 32px; height: 32px; border-radius: 999px; display: grid; place-items: center;
+    position: absolute; width: 32px; height: 32px; border-radius: var(--radius-s); display: grid; place-items: center;
     color: var(--fg-muted); transition: opacity .15s, background-color .15s;
   }
   .more:hover { background: var(--bg-hover); color: var(--fg); }
@@ -121,10 +121,10 @@
   .continue .hit {
     display: flex; gap: 14px; align-items: stretch; padding: 12px; width: 100%; height: 100%;
     background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-l);
-    box-shadow: 0 1px 2px rgba(0,0,0,.03); transition: transform .2s var(--ease), box-shadow .2s var(--ease);
+    transition: transform .2s var(--ease), border-color .2s var(--ease);
   }
   .continue .hit:active { transform: scale(.985); }
-  @media (hover: hover) { .continue .hit:hover { box-shadow: var(--shadow); } }
+  @media (hover: hover) { .continue .hit:hover { border-color: var(--fg); } }
   .continue .cover-wrap { width: 72px; flex: none; }
   .continue .info { min-width: 0; flex: 1; display: flex; flex-direction: column; padding-top: 2px; }
   .continue .title { font-size: 15px; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

@@ -27,8 +27,8 @@ dir = "apps/site"
 run = "pnpm dev"
 
 [tasks.test]
-description = "Rust tests (server integration tests need `mise run db:up`) and Svelte type check"
-run = ["scripts/cargo-all.sh test --workspace --locked", "pnpm -C apps/client check"]
+description = "Rust tests (server integration tests need `mise run db:up`), Svelte type check and client unit tests"
+run = ["scripts/cargo-all.sh test --workspace --locked", "pnpm -C apps/client check", "pnpm -C apps/client test"]
 
 [tasks.lint]
 description = "rustfmt check, clippy and svelte-check (what the pre-commit hook runs)"

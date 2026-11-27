@@ -70,7 +70,7 @@
   }
   .card {
     width: 100%; max-width: 520px; padding: 28px; border-radius: var(--radius-l);
-    background: var(--bg-elev); border: 1px solid var(--border); box-shadow: var(--shadow);
+    background: var(--bg-elev); border: 1px solid var(--border);
   }
   h1 { margin: 0 0 10px; font-size: 21px; font-weight: 700; letter-spacing: -.02em; text-wrap: balance; }
   h2 { margin: 20px 0 8px; font-size: 13px; font-weight: 650; color: var(--fg-muted); }
