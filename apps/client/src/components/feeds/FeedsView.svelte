@@ -96,7 +96,7 @@
   }
 
   function push(node: Element) {
-    return { duration: 300, easing: cubicOut, css: (t: number) => `transform: translateX(${(1 - t) * 100}%); box-shadow: 0 0 40px rgba(0,0,0,${0.18 * t})` };
+    return { duration: 300, easing: cubicOut, css: (t: number) => `transform: translateX(${(1 - t) * 100}%)` };
   }
 </script>
 

@@ -43,6 +43,7 @@ stage "install deps"    pnpm install --frozen-lockfile --prefer-offline
 stage "rustfmt"         scripts/cargo-all.sh fmt --all --check
 stage "clippy"          scripts/cargo-all.sh clippy --workspace --all-targets --locked -- -D warnings
 stage "svelte-check"    pnpm -C apps/client check
+stage "client tests"    pnpm -C apps/client test
 stage "frontend build"  pnpm -C apps/client build
 stage "site check"      pnpm -C apps/site check
 stage "site build"      pnpm -C apps/site build

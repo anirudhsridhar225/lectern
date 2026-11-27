@@ -56,8 +56,8 @@
   header { display: flex; align-items: center; justify-content: space-between; padding: 14px 10px 10px 16px; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -.02em; }
   .logo {
-    display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
-    background: var(--accent); color: var(--accent-fg); box-shadow: 0 1px 2px rgba(0,0,0,.12);
+    display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-m);
+    background: var(--accent); color: var(--accent-fg);
   }
   .sections { display: flex; flex-direction: column; gap: 1px; padding: 0 8px 8px; }
   .body { flex: 1; min-height: 0; padding: 4px 8px 16px; border-top: 1px solid var(--border); }
@@ -68,7 +68,7 @@
   }
   .item :global(.icon) { color: var(--fg-muted); }
   .item:hover { background: var(--bg-hover); }
-  .item.active { background: var(--accent-soft); }
+  .item.active { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
   .item.active :global(.icon), .item.active .count { color: var(--accent); }
   .label { flex: 1; min-width: 0; text-align: left; }
   .count { font-size: 12px; font-weight: 550; color: var(--fg-faint); font-variant-numeric: tabular-nums; }

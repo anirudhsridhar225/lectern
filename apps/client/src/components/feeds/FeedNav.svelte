@@ -104,14 +104,14 @@
     transition: background .12s;
   }
   .item:hover { background: var(--bg-hover); }
-  .item.active { background: var(--accent-soft); color: var(--fg); }
+  .item.active { background: var(--accent-soft); color: var(--fg); box-shadow: inset 2px 0 0 var(--accent); }
   .item.active .ic, .item.active .count { color: var(--accent); }
   .item.ghost { pointer-events: none; }
   .ic { display: grid; place-items: center; width: 18px; color: var(--fg-muted); flex: none; }
   .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .local { flex: none; display: inline-flex; color: var(--fg-faint); }
   .count { font-size: 12px; font-weight: 550; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
-  .err { color: var(--accent); opacity: .8; display: grid; }
+  .err { color: var(--danger); opacity: .8; display: grid; }
   .chev {
     position: absolute; left: -2px; width: 16px; height: 100%; display: grid; place-items: center; color: var(--fg-faint);
     transition: transform .18s var(--ease);
@@ -120,7 +120,7 @@
   .folder > .item { padding-left: 14px; }
   .children { padding-left: 14px; display: flex; flex-direction: column; gap: 1px; }
   .row { position: relative; }
-  .more { position: absolute; right: 4px; top: 50%; translate: 0 -50%; opacity: 0; pointer-events: none; background: var(--bg-elev); }
+  .more { position: absolute; right: 4px; top: 50%; translate: 0 -50%; opacity: 0; pointer-events: none; background: var(--bg); }
   @media (hover: hover) {
     .row:hover .more { opacity: 1; pointer-events: auto; }
     .row:hover .count { visibility: hidden; }
@@ -129,7 +129,7 @@
     display: flex; align-items: center; gap: 8px; margin: 4px 6px; padding: 10px 12px; border-radius: var(--radius-m);
     border: 1px dashed var(--border); color: var(--fg-muted); font-size: 13.5px;
   }
-  .empty:hover { color: var(--accent); border-color: var(--accent); }
+  .empty:hover { color: var(--fg); border-color: var(--fg); }
   @media (pointer: coarse) {
     .item { min-height: 44px; font-size: 15.5px; }
   }

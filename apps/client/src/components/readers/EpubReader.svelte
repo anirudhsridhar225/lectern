@@ -12,7 +12,7 @@
   import TocList from "./TocList.svelte";
   import { debounced, flattenToc, type TocItem } from "./toc";
   import {
-    loadSettings, saveSettings, paletteStyle, themeRules, typeCss, sanitizeSection,
+    loadSettings, saveSettings, themeRules, typeCss, sanitizeSection,
     type EpubSettings, type EpubTheme,
   } from "./epubSupport";
 
@@ -434,7 +434,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="epub" class:scrolled={!paginated} style={paletteStyle(theme)}>
+<div class="epub theme-{theme}" class:scrolled={!paginated}>
   <ReaderTopBar title={displayTitle(book)} subtitle={chrome ? chapter : ""} visible={chrome} onback={close}>
     {#snippet actions()}
       {#if toc.length}
@@ -623,18 +623,17 @@
   }
   .scrubber:disabled { opacity: .5; cursor: default; }
   .scrubber::-webkit-slider-runnable-track {
-    height: 4px; border-radius: 4px;
+    height: 4px; border-radius: var(--radius-s);
     background: linear-gradient(to right, var(--accent) var(--fill), var(--bg-sunken) var(--fill));
   }
-  .scrubber::-moz-range-track { height: 4px; border-radius: 4px; background: var(--bg-sunken); }
-  .scrubber::-moz-range-progress { height: 4px; border-radius: 4px; background: var(--accent); }
+  .scrubber::-moz-range-track { height: 4px; border-radius: var(--radius-s); background: var(--bg-sunken); }
+  .scrubber::-moz-range-progress { height: 4px; border-radius: var(--radius-s); background: var(--accent); }
   .scrubber::-webkit-slider-thumb {
-    -webkit-appearance: none; width: 20px; height: 20px; margin-top: -8px; border-radius: 50%;
-    background: var(--bg-elev); border: 1px solid var(--border); box-shadow: 0 1px 4px rgba(0,0,0,.25);
+    -webkit-appearance: none; width: 20px; height: 20px; margin-top: -8px; border-radius: var(--radius-s);
+    background: var(--bg-elev); border: 1px solid var(--fg);
   }
   .scrubber::-moz-range-thumb {
-    width: 20px; height: 20px; border-radius: 50%; background: var(--bg-elev); border: 1px solid var(--border);
-    box-shadow: 0 1px 4px rgba(0,0,0,.25);
+    width: 20px; height: 20px; border-radius: var(--radius-s); background: var(--bg-elev); border: 1px solid var(--fg);
   }
 
   .overlay { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: var(--bg); }
@@ -653,14 +652,14 @@
   .themes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .swatch { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 4px 0; font-size: 12px; color: var(--fg-muted); }
   .chip {
-    width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center;
+    width: 52px; height: 52px; border-radius: var(--radius-m); display: grid; place-items: center;
     font-family: var(--font-read); font-size: 18px; font-weight: 600;
-    box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); transition: box-shadow .15s, transform .15s var(--ease);
+    box-shadow: inset 0 0 0 1px var(--border); transition: box-shadow .15s, transform .15s var(--ease);
   }
-  .swatch.light .chip { background: #ffffff; color: #1d1c1a; }
+  .swatch.light .chip { background: #ffffff; color: #000000; }
   .swatch.sepia .chip { background: #f4ecd8; color: #3b2f25; }
-  .swatch.dark .chip { background: #1c1c1a; color: #ecebe7; }
-  .swatch.auto .chip { background: linear-gradient(135deg, #ffffff 50%, #1c1c1a 50%); }
+  .swatch.dark .chip { background: #000000; color: #ededed; }
+  .swatch.auto .chip { background: linear-gradient(135deg, #ffffff 50%, #000000 50%); }
   .swatch.auto .chip span { color: #888; mix-blend-mode: difference; }
   .swatch.on .chip { box-shadow: 0 0 0 2px var(--bg-elev), 0 0 0 4px var(--accent); }
   .swatch.on .lbl { color: var(--fg); font-weight: 600; }
@@ -669,7 +668,7 @@
   .field { display: flex; flex-direction: column; gap: 8px; }
   .flabel { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-muted); }
   .stepper { display: flex; align-items: center; background: var(--bg-sunken); border-radius: var(--radius-m); padding: 3px; }
-  .stepper button { flex: 1; height: 42px; border-radius: 8px; display: grid; place-items: center; font-family: var(--font-read); }
+  .stepper button { flex: 1; height: 42px; border-radius: var(--radius-m); display: grid; place-items: center; font-family: var(--font-read); }
   .stepper button:hover { background: var(--bg-hover); }
   .stepper button:disabled { opacity: .35; }
   .a-small { font-size: 14px; }
@@ -677,9 +676,9 @@
   .val { min-width: 64px; text-align: center; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--fg-muted); }
   .seg { display: flex; background: var(--bg-sunken); border-radius: var(--radius-m); padding: 3px; }
   .seg button {
-    flex: 1; height: 40px; border-radius: 8px; font-size: 14px; color: var(--fg-muted); font-weight: 550;
+    flex: 1; height: 40px; border-radius: var(--radius-m); font-size: 14px; color: var(--fg-muted); font-weight: 550;
     transition: background-color .15s var(--ease), color .15s var(--ease);
   }
-  .seg button.on { background: var(--bg-elev); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .seg button.on { background: var(--bg-elev); color: var(--fg); box-shadow: 0 0 0 1px var(--border); }
   .seg .f-serif { font-family: var(--font-read); }
 </style>

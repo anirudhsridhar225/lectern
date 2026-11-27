@@ -79,7 +79,7 @@
   .pop {
     position: fixed; z-index: 81; min-width: 196px; padding: 5px;
     background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-m);
-    box-shadow: var(--shadow), 0 12px 32px rgba(0,0,0,.16);
+    box-shadow: var(--shadow);
     animation: pop .14s var(--ease); transform-origin: top left;
   }
   .pitem {
@@ -87,17 +87,17 @@
     border-radius: var(--radius-s); text-align: left; font-size: 14px;
   }
   .pitem:hover, .pitem:focus-visible { background: var(--bg-hover); outline: none; }
-  .danger { color: var(--accent); }
+  .danger { color: var(--danger); }
   .sheet {
     position: fixed; z-index: 81; left: 8px; right: 8px; bottom: calc(8px + var(--safe-bottom));
     display: flex; flex-direction: column; gap: 8px; animation: up .26s var(--ease);
     max-width: 520px; margin: 0 auto;
   }
   .sheet-head, .sheet-items {
-    background: var(--bg-elev); border-radius: 14px; border: 1px solid var(--border); overflow: hidden;
+    background: var(--bg-elev); border-radius: var(--radius-l); border: 1px solid var(--border); overflow: hidden;
   }
-  .sheet-head { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 14px 14px 0 0; margin-bottom: -8px; border-bottom: 0; }
-  .sheet-items { border-radius: 0 0 14px 14px; }
+  .sheet-head { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: var(--radius-l) var(--radius-l) 0 0; margin-bottom: -8px; border-bottom: 0; }
+  .sheet-items { border-radius: 0 0 var(--radius-l) var(--radius-l); }
   .mini { width: 40px; flex: none; }
   .sheet-titles { min-width: 0; }
   .st { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -108,7 +108,7 @@
   }
   .sitem:active { background: var(--bg-hover); }
   .cancel {
-    min-height: 52px; border-radius: 14px; background: var(--bg-elev); font-weight: 600; font-size: 16px;
+    min-height: 52px; border-radius: var(--radius-l); background: var(--bg-elev); font-weight: 600; font-size: 16px;
     border: 1px solid var(--border);
   }
   .cancel:active { background: var(--bg-sunken); }

@@ -33,13 +33,13 @@
   .toasts.mobile .toast :global(.icon) { flex: none; margin-top: 1px; }
   .toast {
     pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px;
-    border-radius: var(--radius-m); background: var(--fg); color: var(--bg); box-shadow: var(--shadow);
+    border-radius: var(--radius-m); background: var(--bg-elev); color: var(--fg); border: 1px solid var(--border); box-shadow: var(--shadow);
     font-size: 14px; font-weight: 500;
   }
-  .toast.error :global(.icon) { color: var(--accent); }
+  .toast.error :global(.icon) { color: var(--danger); }
   /* Error text can hold a long file name or path with no spaces: let it wrap anywhere. */
   .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .act { font-weight: 650; color: var(--accent); padding: 4px 6px; }
-  .close { flex: none; opacity: .6; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; }
+  .act { font-weight: 650; color: var(--fg); padding: 4px 6px; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  .close { flex: none; opacity: .6; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-s); }
   .close:hover { opacity: 1; }
 </style>

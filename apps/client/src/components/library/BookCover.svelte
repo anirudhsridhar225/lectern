@@ -40,18 +40,17 @@
 <style>
   .cover {
     position: relative; width: 100%; aspect-ratio: 2 / 3;
-    border-radius: 3px 6px 6px 3px; overflow: hidden;
+    border-radius: var(--radius-s); overflow: hidden;
     background: var(--bg-sunken);
-    box-shadow: 0 1px 1px rgba(0,0,0,.06), 0 4px 10px -2px rgba(0,0,0,.14), 0 14px 28px -12px rgba(0,0,0,.22);
     container-type: inline-size;
     -webkit-touch-callout: none;
   }
   img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-user-drag: none; }
+  /* Flat cover: no spine shading, just a hairline edge so pale covers don't melt into the page. */
   .spine {
     position: absolute; inset: 0; pointer-events: none;
-    background: linear-gradient(90deg, rgba(0,0,0,.16) 0, rgba(255,255,255,.12) 2.2%, rgba(0,0,0,.04) 4.5%, transparent 8%);
     border-radius: inherit;
-    box-shadow: inset 0 0 0 1px rgba(0,0,0,.06);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent);
   }
   .gen {
     position: absolute; inset: 0; color: var(--c-fg);
@@ -61,13 +60,13 @@
   .gen.v1 { background: radial-gradient(120% 90% at 20% 0%, var(--c-bg), var(--c-bg2)); }
   .gen.v2::after {
     content: ""; position: absolute; inset: 6cqi; border: 1px solid color-mix(in srgb, var(--c-rule) 55%, transparent);
-    border-radius: 2px; pointer-events: none;
+    border-radius: var(--radius-s); pointer-events: none;
   }
   .gen-inner {
     flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 5cqi;
     padding: 14cqi 12cqi 16cqi; text-align: left; min-height: 0;
   }
-  .rule { width: 22cqi; height: 1.6cqi; min-height: 2px; background: var(--c-rule); border-radius: 2px; }
+  .rule { width: 22cqi; height: 1.6cqi; min-height: 2px; background: var(--c-rule); border-radius: var(--radius-s); }
   .gtitle {
     font-family: var(--font-read); font-weight: 600; font-size: 11.5cqi; line-height: 1.12;
     letter-spacing: -.01em; overflow-wrap: anywhere;
@@ -82,7 +81,7 @@
     text-transform: uppercase; opacity: .55; font-weight: 600;
   }
   .cloud {
-    position: absolute; top: 6px; left: 8px; width: 24px; height: 24px; border-radius: 999px;
+    position: absolute; top: 6px; left: 8px; width: 24px; height: 24px; border-radius: var(--radius-s);
     display: grid; place-items: center; color: #fff;
     background: rgba(20,20,20,.5); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   }

@@ -35,7 +35,7 @@
   .icon-btn {
     width: 44px; height: 44px; flex: none;
     display: inline-grid; place-items: center;
-    border-radius: 999px; color: var(--fg-muted);
+    border-radius: var(--radius-m); color: var(--fg-muted);
     transition: background-color .15s var(--ease), color .15s var(--ease), transform .1s var(--ease);
   }
   .icon-btn:hover { background: var(--bg-hover); color: var(--fg); }

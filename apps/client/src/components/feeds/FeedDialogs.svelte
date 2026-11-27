@@ -228,17 +228,17 @@
   em { font-style: normal; color: var(--fg-faint); font-weight: 400; }
   .error {
     display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius-m);
-    background: var(--accent-soft); color: var(--accent); font-size: 13.5px; line-height: 1.4; user-select: text;
+    background: var(--danger-soft); color: var(--danger); font-size: 13.5px; line-height: 1.4; user-select: text;
   }
   .error :global(.icon) { margin-top: 1px; }
   .link { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; color: var(--fg-muted); font-size: 13px; padding: 4px 0; }
-  .link:hover { color: var(--accent); }
+  .link:hover { color: var(--fg); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
   .chip {
-    padding: 4px 10px; border-radius: 999px; font-size: 13px; border: 1px solid var(--border); color: var(--fg-muted);
+    padding: 4px 10px; border-radius: var(--radius-s); font-size: 13px; border: 1px solid var(--border); color: var(--fg-muted);
     transition: background .12s, color .12s, border-color .12s;
   }
   .chip:hover { background: var(--bg-hover); color: var(--fg); }
-  .chip.on { background: var(--accent-soft); border-color: transparent; color: var(--accent); font-weight: 550; }
+  .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 550; }
   @media (pointer: coarse) { .chip { padding: 8px 14px; } }
 </style>

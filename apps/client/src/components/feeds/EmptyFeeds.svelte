@@ -19,7 +19,7 @@
 <style>
   .welcome { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 64px 28px; }
   .art {
-    display: grid; place-items: center; width: 76px; height: 76px; border-radius: 22px; margin-bottom: 18px;
+    display: grid; place-items: center; width: 76px; height: 76px; border-radius: var(--radius-l); margin-bottom: 18px;
     background: var(--accent-soft); color: var(--accent);
   }
   h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; }

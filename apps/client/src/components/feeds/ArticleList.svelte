@@ -202,7 +202,7 @@
   .search > :global(.icon) { position: absolute; left: 11px; color: var(--fg-faint); pointer-events: none; }
   .search .input { padding-left: 34px; padding-right: 32px; }
   .search input::-webkit-search-cancel-button { display: none; }
-  .clear { position: absolute; right: 6px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: var(--fg-muted); }
+  .clear { position: absolute; right: 6px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-s); color: var(--fg-muted); }
   .clear:hover { background: var(--bg-hover); }
   .body { flex: 1; min-height: 0; padding: 4px 0 calc(16px + var(--safe-bottom)); overscroll-behavior-y: contain; }
   .ptr { display: grid; place-items: center; overflow: hidden; color: var(--fg-muted); transition: height .2s var(--ease); }
