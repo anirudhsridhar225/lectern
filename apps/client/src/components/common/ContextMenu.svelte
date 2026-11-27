@@ -80,7 +80,7 @@
   }
   button :global(.icon) { color: var(--fg-muted); }
   button:hover { background: var(--bg-hover); }
-  button.danger, button.danger :global(.icon) { color: var(--accent); }
+  button.danger, button.danger :global(.icon) { color: var(--danger); }
 
   .sheet .scrim { background: rgba(0, 0, 0, .38); }
   .sheet .menu {

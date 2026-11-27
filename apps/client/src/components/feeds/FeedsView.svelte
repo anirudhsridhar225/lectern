@@ -96,7 +96,7 @@
   }
 
   function push(node: Element) {
-    return { duration: 300, easing: cubicOut, css: (t: number) => `transform: translateX(${(1 - t) * 100}%); box-shadow: 0 0 40px rgba(0,0,0,${0.18 * t})` };
+    return { duration: 300, easing: cubicOut, css: (t: number) => `transform: translateX(${(1 - t) * 100}%)` };
   }
 </script>
 
@@ -157,7 +157,7 @@
   .keys span { display: inline-flex; align-items: center; gap: 4px; }
   .mobile-list { height: 100%; min-height: 0; }
   .pushed {
-    position: fixed; inset: 0; z-index: 30; background: var(--bg-elev);
+    position: fixed; inset: 0; z-index: 30; background: var(--bg-elev); box-shadow: -1px 0 0 var(--border);
     transition: transform .25s var(--ease); will-change: transform;
   }
   .pushed.dragging { transition: none; }

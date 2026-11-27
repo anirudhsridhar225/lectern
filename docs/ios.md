@@ -29,7 +29,7 @@ xcodebuild -downloadPlatform iOS
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 
-# Node 20+, and the tools the Tauri CLI shells out to
+# Node 22.18+, and the tools the Tauri CLI shells out to
 brew install node xcodegen libimobiledevice cocoapods
 ```
 

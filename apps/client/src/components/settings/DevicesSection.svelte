@@ -475,7 +475,7 @@
   /* Always dark-on-white: scanners need the contrast, whatever the theme. */
   .qr {
     display: grid; place-items: center; width: 232px; height: 232px; padding: 8px; border-radius: var(--radius-m);
-    background: #fff; color: #111; transition: opacity .2s;
+    background: #ffffff; color: #000000; transition: opacity .2s;
   }
   .qr :global(svg) { width: 100%; height: 100%; }
   .qr.faded { opacity: .35; }
@@ -489,8 +489,8 @@
   .join textarea { resize: vertical; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; word-break: break-all; }
   .join .scan { width: 100%; margin-top: 10px; }
   .join .err { display: flex; gap: 6px; align-items: flex-start; margin-top: 10px; }
-  .link { font: inherit; color: var(--accent); text-decoration: underline; }
-  .err { display: flex; gap: 6px; align-items: flex-start; margin-top: 4px; color: var(--accent); user-select: text; word-break: break-word; }
+  .link { font: inherit; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  .err { display: flex; gap: 6px; align-items: flex-start; margin-top: 4px; color: var(--danger); user-select: text; word-break: break-word; }
   /* SettingsView styles these for the page (.wrap :global), but the dialogs below render in
      <body>, outside it, so they carry their own copy. */
   .hint { margin: 0; color: var(--fg-muted); font-size: 13.5px; line-height: 1.5; }

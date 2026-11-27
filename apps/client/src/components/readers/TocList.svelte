@@ -37,10 +37,10 @@
   }
   .item span { overflow-wrap: anywhere; }
   .item:hover { background: var(--bg-hover); }
-  .item.current { color: var(--accent); font-weight: 600; }
+  .item.current { color: var(--accent); font-weight: 600; background: var(--accent-soft); }
   .item.current::before {
     content: ""; position: absolute; left: 8px; top: 50%; width: 4px; height: 4px; margin-top: -2px;
-    border-radius: 50%; background: var(--accent);
+    border-radius: var(--radius-s); background: var(--accent);
   }
   ul:not(.root) .item { font-size: 14px; color: var(--fg-muted); }
   ul:not(.root) .item.current { color: var(--accent); }

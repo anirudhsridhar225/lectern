@@ -202,7 +202,7 @@
 <style>
   .app { height: 100%; display: flex; overflow: hidden; }
   .sidebar {
-    flex: none; width: var(--sidebar-w); height: 100%; background: var(--bg-sunken); border-right: 1px solid var(--border);
+    flex: none; width: var(--sidebar-w); height: 100%; background: var(--bg); border-right: 1px solid var(--border);
     padding-top: var(--safe-top);
   }
   main { flex: 1; min-width: 0; height: 100%; position: relative; }
@@ -231,7 +231,7 @@
   .tabbar button.active { color: var(--accent); }
   .tab-ic { position: relative; }
   .badge {
-    position: absolute; top: -5px; left: 14px; min-width: 18px; height: 16px; padding: 0 4px; border-radius: 8px;
+    position: absolute; top: -5px; left: 14px; min-width: 18px; height: 16px; padding: 0 4px; border-radius: var(--radius-m);
     background: var(--accent); color: var(--accent-fg); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center;
     box-shadow: 0 0 0 2px var(--bg-elev);
   }
@@ -239,7 +239,7 @@
   .scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .4); }
   .drawer {
     position: fixed; z-index: 41; top: 0; bottom: 0; left: 0; width: min(86vw, 320px);
-    background: var(--bg-sunken); box-shadow: var(--shadow); padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
+    background: var(--bg); border-right: 1px solid var(--border); box-shadow: var(--shadow); padding-top: var(--safe-top); padding-bottom: var(--safe-bottom);
     transition: transform .22s var(--ease);
   }
   .drawer.dragging { transition: none; }

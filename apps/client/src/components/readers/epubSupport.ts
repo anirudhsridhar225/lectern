@@ -1,4 +1,6 @@
-// Helpers for the EPUB reader: settings, theme palettes, injected CSS and content sanitizing.
+// Helpers for the EPUB reader: settings, in-book theme colours, injected CSS and content sanitizing.
+// tests/theme.test.mjs imports this file straight into Node (type stripping only): keep it free
+// of imports and of TypeScript that needs compiling (enums, namespaces).
 
 export type EpubTheme = "light" | "sepia" | "dark";
 export type EpubSettings = {
@@ -32,41 +34,15 @@ export function saveSettings(s: EpubSettings) {
 }
 
 /**
- * Mirrors the design tokens in app.css. Duplicated on purpose: the book renders inside
- * an iframe that cannot see the app's CSS variables, and the reader may use a different
- * theme than the app (e.g. sepia book in a light app).
+ * Text colours inside the book. The book renders in an iframe that cannot see the app's CSS
+ * variables, so these repeat the ink of each theme in app.css (slightly softer in dark).
+ * Links are the ink too; themeRules underlines them.
  */
-export const PALETTES: Record<EpubTheme, Record<string, string>> = {
-  light: {
-    "--bg": "#f7f6f3", "--bg-elev": "#ffffff", "--bg-sunken": "#efede8", "--bg-hover": "rgba(0,0,0,.045)",
-    "--fg": "#1d1c1a", "--fg-muted": "#6b6862", "--fg-faint": "#9c9890", "--border": "rgba(0,0,0,.08)",
-    "--accent": "#c2410c", "--accent-fg": "#fff", "--accent-soft": "rgba(194,65,12,.1)",
-    "--shadow": "0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.06)", "color-scheme": "light",
-  },
-  sepia: {
-    "--bg": "#f4ecd8", "--bg-elev": "#fbf5e6", "--bg-sunken": "#ebe1c8", "--bg-hover": "rgba(91,70,54,.06)",
-    "--fg": "#3b2f25", "--fg-muted": "#7a6656", "--fg-faint": "#a69280", "--border": "rgba(91,70,54,.14)",
-    "--accent": "#a0522d", "--accent-fg": "#fff", "--accent-soft": "rgba(160,82,45,.12)",
-    "--shadow": "0 1px 2px rgba(91,70,54,.08), 0 8px 24px rgba(91,70,54,.1)", "color-scheme": "light",
-  },
-  dark: {
-    "--bg": "#141413", "--bg-elev": "#1c1c1a", "--bg-sunken": "#0f0f0e", "--bg-hover": "rgba(255,255,255,.05)",
-    "--fg": "#ecebe7", "--fg-muted": "#a09d96", "--fg-faint": "#6d6a64", "--border": "rgba(255,255,255,.08)",
-    "--accent": "#fb923c", "--accent-fg": "#1a0f07", "--accent-soft": "rgba(251,146,60,.14)",
-    "--shadow": "0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35)", "color-scheme": "dark",
-  },
+const TEXT: Record<EpubTheme, { fg: string; sel: string }> = {
+  light: { fg: "#000000", sel: "rgba(0,0,0,.2)" },
+  sepia: { fg: "#3b2f25", sel: "rgba(59,47,37,.22)" },
+  dark: { fg: "#d6d6d6", sel: "rgba(255,255,255,.28)" },
 };
-
-/** Body text colors inside the book (slightly softer than UI text in dark mode). */
-const TEXT: Record<EpubTheme, { fg: string; link: string; sel: string }> = {
-  light: { fg: "#1d1c1a", link: "#c2410c", sel: "rgba(194,65,12,.22)" },
-  sepia: { fg: "#3b2f25", link: "#a0522d", sel: "rgba(160,82,45,.25)" },
-  dark: { fg: "#dddbd5", link: "#fb923c", sel: "rgba(251,146,60,.3)" },
-};
-
-export function paletteStyle(t: EpubTheme): string {
-  return Object.entries(PALETTES[t]).map(([k, v]) => `${k}:${v}`).join(";");
-}
 
 /** epub.js theme rules. Scoped by the class epub.js puts on <body> so stale sheets never clash. */
 export function themeRules(t: EpubTheme): Record<string, Record<string, string>> {
@@ -74,7 +50,8 @@ export function themeRules(t: EpubTheme): Record<string, Record<string, string>>
   const b = `body.${t}`;
   const rules: Record<string, Record<string, string>> = {
     [b]: { color: `${c.fg} !important`, background: "transparent !important" },
-    [`${b} a, ${b} a *`]: { color: `${c.link} !important` },
+    [`${b} a, ${b} a *`]: { color: `${c.fg} !important` },
+    [`${b} a:any-link`]: { "text-decoration": "underline !important", "text-underline-offset": "2px" },
     [`${b} ::selection`]: { background: c.sel },
   };
   if (t !== "light") {
