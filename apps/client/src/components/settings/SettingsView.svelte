@@ -6,6 +6,8 @@
   import { nav, applyTheme, type Theme } from "../../lib/nav.svelte";
   import { importOpmlFlow, exportOpmlFlow } from "../../lib/opml";
   import { feeds } from "../../lib/feeds.svelte";
+  // The release preflight keeps package.json's version equal to the app's (tauri.conf.json).
+  import { version } from "../../../package.json";
 
   const themes: { id: Theme; label: string; icon: IconName }[] = [
     { id: "system", label: "System", icon: "monitor" },
@@ -62,7 +64,7 @@
       <div class="card about">
         <span class="logo"><Icon name="book" size={20} stroke={2} /></span>
         <div>
-          <strong>Lectern</strong> <span class="ver">0.1.0</span>
+          <strong>Lectern</strong> <span class="ver">{version}</span>
           <p>A calm place to read — your feeds, books and papers in one app. Everything is stored on your device and works offline. Pair your devices and they sync directly with each other over your Wi-Fi when you ask. No account, and nothing goes to a server.</p>
         </div>
       </div>
