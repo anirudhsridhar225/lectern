@@ -1,4 +1,6 @@
 // Helpers for the EPUB reader: settings, in-book theme colours, injected CSS and content sanitizing.
+// tests/theme.test.mjs imports this file straight into Node (type stripping only): keep it free
+// of imports and of TypeScript that needs compiling (enums, namespaces).
 
 export type EpubTheme = "light" | "sepia" | "dark";
 export type EpubSettings = {

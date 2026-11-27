@@ -15,7 +15,7 @@ Repository layout:
 ## Prerequisites
 
 - Rust (stable) through rustup
-- Node.js 20+ and pnpm (`pnpm install` at the repo root; `mise install` provides pnpm)
+- Node.js 22.18+ and pnpm (`pnpm install` at the repo root; `mise install` provides pnpm)
 - **Desktop (Linux):** WebKitGTK and related libraries. On Arch:
 
   ```sh

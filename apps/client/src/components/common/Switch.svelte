@@ -30,7 +30,7 @@
   .switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .knob {
     position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: var(--radius-s);
-    background: var(--fg-faint);
+    background: var(--fg-muted);
     transition: transform .18s var(--ease), background .18s var(--ease);
   }
   .switch[aria-checked="true"] .knob { transform: translateX(16px); background: var(--accent-fg); }

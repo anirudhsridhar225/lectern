@@ -157,7 +157,7 @@
   .keys span { display: inline-flex; align-items: center; gap: 4px; }
   .mobile-list { height: 100%; min-height: 0; }
   .pushed {
-    position: fixed; inset: 0; z-index: 30; background: var(--bg-elev);
+    position: fixed; inset: 0; z-index: 30; background: var(--bg-elev); box-shadow: -1px 0 0 var(--border);
     transition: transform .25s var(--ease); will-change: transform;
   }
   .pushed.dragging { transition: none; }

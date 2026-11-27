@@ -21,7 +21,7 @@ const blocks = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) =>
 function tokens(theme) {
   const found = blocks.filter((b) => b.selectors.includes(`.theme-${theme}`));
   assert.equal(found.length, 1, `expected one ${theme} block in app.css`);
-  return Object.fromEntries([...found[0].body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(([, k, v]) => [k, v.trim()]));
+  return Object.fromEntries([...found[0].body.matchAll(/(--[\w-]+|color-scheme)\s*:\s*([^;]+);/g)].map(([, k, v]) => [k, v.trim()]));
 }
 
 /** WCAG relative luminance of a #rrggbb colour. */
@@ -66,6 +66,8 @@ test("text stays readable on every surface", () => {
       assert.ok(contrast(c["--fg"], c[surface]) >= 7, `${t}: --fg on ${surface}`);
       assert.ok(contrast(c["--fg-muted"], c[surface]) >= 4, `${t}: --fg-muted on ${surface}`);
     }
+    // Native controls and scrollbars in a .theme-* subtree follow the block's own color-scheme.
+    assert.equal(c["color-scheme"], luminance(c["--bg"]) > 0.5 ? "light" : "dark", `${t}: color-scheme`);
     assert.ok(contrast(c["--accent-fg"], c["--accent"]) >= 4.5, `${t}: --accent-fg on --accent`);
     assert.ok(contrast(c["--danger-fg"], c["--danger"]) >= 4.5, `${t}: --danger-fg on --danger`);
     assert.ok(contrast(c["--danger"], c["--bg"]) >= 4.5, `${t}: --danger on --bg`);
