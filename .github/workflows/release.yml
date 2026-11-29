@@ -1,20 +1,26 @@
 name: Release
 
-# Builds the macOS .dmg and the unsigned iOS .ipa and publishes them as a GitHub Release.
-# See docs/releasing.md for the branch model and the maintainer steps.
+# Builds the macOS .dmg, the unsigned iOS .ipa, the Linux .deb/.rpm/AppImage and the Android
+# .apk, and publishes them as a GitHub Release. See docs/releasing.md for the branch model
+# and the maintainer steps.
 #
-#   push v* tag        build both, check them, publish the release for that tag
-#   workflow_dispatch  dry run: build both (or one, see the `targets` input), check them,
-#                      write the checksums to the job summary, keep the files as workflow
-#                      artifacts; never publishes
-#   pull_request       only when this file changes: the cheap Linux preflight. The macOS
-#                      jobs are skipped (macOS minutes cost 10x on a private repo). The PR
+#   push v* tag        build everything, check it, sign the .apk, publish the release
+#   workflow_dispatch  dry run: build everything (or one platform, see the `targets`
+#                      input), check it, write the checksums to the job summary, keep the
+#                      files as workflow artifacts; never signs the .apk, never publishes
+#   pull_request       only when this file changes: the cheap preflight. The build jobs
+#                      are skipped (macOS minutes cost 10x on a private repo). The PR
 #                      trigger also registers the workflow so `gh workflow run release.yml
 #                      --ref <branch>` works before it is merged.
 #
 # No Apple secrets are needed. The .dmg is ad-hoc signed (bundle.macOS.signingIdentity "-")
 # and not notarized; the .ipa is unsigned and meant for AltStore/Sideloadly, which re-sign
 # it. The commented-out env blocks below show where signing would go.
+#
+# The only secrets are the Android signing key's, and only the `android-sign` job sees
+# them, through the `release` environment (tags only). The job that builds the .apk runs
+# the project's build scripts and dependencies, so it gets no secrets: it leaves the .apk
+# unsigned and `android-sign` signs that file without checking out or running any code.
 #
 # No build caches on purpose (no Rust cache, setup-node's cache off): release files should
 # come from clean, reproducible builds, and in a workflow that publishes, restoring a cache
@@ -27,10 +33,10 @@ on:
   workflow_dispatch:
     inputs:
       targets:
-        description: Platforms to build in this dry run (tag pushes always build both)
+        description: Platforms to build in this dry run (tag pushes always build all)
         type: choice
-        options: [both, macos, ios]
-        default: both
+        options: [all, macos, ios, linux, android]
+        default: all
   pull_request:
     paths: [.github/workflows/release.yml]
 
@@ -58,6 +64,8 @@ jobs:
       publish: ${{ steps.check.outputs.publish }}
       macos: ${{ steps.check.outputs.macos }}
       ios: ${{ steps.check.outputs.ios }}
+      linux: ${{ steps.check.outputs.linux }}
+      android: ${{ steps.check.outputs.android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,19 +107,22 @@ jobs:
             echo "::error::$notes (the release notes) is missing or empty"; fail=1
           fi
 
-          # Which platforms to build: none on pull_request (preflight only), both on a tag,
+          # Which platforms to build: none on pull_request (preflight only), all on a tag,
           # and on a dry run whatever the `targets` input says.
           publish=false
+          macos=false; ios=false; linux=false; android=false
           case $EVENT in
-            pull_request) macos=false; ios=false ;;
+            pull_request) ;;
             workflow_dispatch)
-              case ${TARGETS:-both} in
-                both) macos=true; ios=true ;;
-                macos) macos=true; ios=false ;;
-                ios) macos=false; ios=true ;;
+              case ${TARGETS:-all} in
+                all) macos=true; ios=true; linux=true; android=true ;;
+                macos) macos=true ;;
+                ios) ios=true ;;
+                linux) linux=true ;;
+                android) android=true ;;
                 *) echo "::error::unknown targets '$TARGETS'"; exit 1 ;;
               esac ;;
-            *) macos=true; ios=true ;;
+            *) macos=true; ios=true; linux=true; android=true ;;
           esac
 
           if [[ $EVENT == push && $REF_TYPE == tag ]]; then
@@ -136,8 +147,10 @@ jobs:
             echo "publish=$publish"
             echo "macos=$macos"
             echo "ios=$ios"
+            echo "linux=$linux"
+            echo "android=$android"
           } >> "$GITHUB_OUTPUT"
-          echo "Version $version, build macOS: $macos, iOS: $ios, publish: $publish" >> "$GITHUB_STEP_SUMMARY"
+          echo "Version $version, build macOS: $macos, iOS: $ios, Linux: $linux, Android: $android, publish: $publish" >> "$GITHUB_STEP_SUMMARY"
 
   macos:
     name: macOS dmg
@@ -351,17 +364,275 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
+  linux:
+    name: Linux deb, rpm, AppImage
+    needs: preflight
+    if: ${{ needs.preflight.outputs.linux == 'true' }}
+    # The oldest Ubuntu image on purpose. The binary only runs on a glibc at least as new
+    # as the one it was linked against, and the AppImage bundles the build machine's
+    # WebKitGTK, which has the same limit: an AppImage built on a rolling distro needed
+    # glibc 2.44 and did not start on Debian 13. Built here, everything runs on glibc 2.35
+    # and later (Ubuntu 22.04, Debian 12, Fedora 36).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      GLIBC_MAX: "2.35"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain and system libraries
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          ldd --version | sed -n 1p
+          sudo apt-get update
+          # xvfb and dbus-x11 are for the launch check below, the rest for the build.
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf rpm xdg-utils file xvfb xauth dbus-x11
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # On by default when package.json names a package manager; see the top comment.
+          package-manager-cache: false
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The AppImage step downloads linuxdeploy and its plugins with a short overall
+      # timeout and fails with "timeout: global" on a slow connection, so try again: the
+      # Rust build is already done by then and the downloads that finished are kept.
+      # APPIMAGE_EXTRACT_AND_RUN: linuxdeploy is itself an AppImage and the runner has no FUSE.
+      - name: Build deb, rpm and AppImage
+        working-directory: apps/client
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if pnpm tauri build --ci --bundles deb,rpm,appimage -- --locked; then exit 0; fi
+            echo "::warning::tauri build failed (attempt $attempt of 3)"
+          done
+          exit 1
+
+      - name: Verify the bundles
+        run: |
+          set -euo pipefail
+          bundle=target/release/bundle
+          deb="$bundle/deb/Lectern_${VERSION}_amd64.deb"
+          rpm="$bundle/rpm/Lectern-${VERSION}-1.x86_64.rpm"
+          appimage="$bundle/appimage/Lectern_${VERSION}_amd64.AppImage"
+          ls -l "$bundle"/deb "$bundle"/rpm "$bundle"/appimage
+          for f in "$deb" "$rpm" "$appimage"; do
+            [[ -s $f ]] || { echo "::error::$f is missing"; exit 1; }
+          done
+
+          v=$(dpkg-deb -f "$deb" Version)
+          [[ $v == "$VERSION" ]] || { echo "::error::deb version $v, expected $VERSION"; exit 1; }
+          v=$(rpm -qp --queryformat '%{VERSION}' "$rpm")
+          [[ $v == "$VERSION" ]] || { echo "::error::rpm version $v, expected $VERSION"; exit 1; }
+          file "$appimage" | grep -q 'ELF 64-bit' || { echo "::error::the AppImage is not a 64-bit ELF file"; exit 1; }
+
+          # The newest glibc symbol version the binary asks for.
+          need=$(objdump -T target/release/lectern | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 1)
+          echo "binary needs $need"
+          newest=$(printf '%s\n' "$need" "GLIBC_$GLIBC_MAX" | sort -V | tail -n 1)
+          [[ $newest == "GLIBC_$GLIBC_MAX" ]] || { echo "::error::binary needs $need, newer than glibc $GLIBC_MAX"; exit 1; }
+
+          # Install the .deb and start the app, then start the AppImage: each has to be
+          # running after 15 seconds on a virtual display. There is no keyring here, so
+          # the app stops at its "start your system keyring" screen, which is enough to
+          # show that the binary loads its libraries and opens a window.
+          sudo apt-get install -y --no-install-recommends "./$deb"
+          launch() {
+            local name=$1; shift
+            # shellcheck disable=SC2016  # the inner shell expands "$@" and $pid
+            if xvfb-run -a dbus-run-session -- \
+                bash -c '"$@" > launch.log 2>&1 & pid=$!; sleep 15; kill -0 "$pid" && kill "$pid"' _ "$@"; then
+              echo "$name: running after 15 seconds"
+            else
+              echo "::error::$name exited within 15 seconds"; cat launch.log; exit 1
+            fi
+          }
+          launch deb lectern
+          chmod +x "$appimage"
+          APPIMAGE_EXTRACT_AND_RUN=1 launch AppImage "$appimage"
+
+          mkdir -p dist
+          cp "$deb" "$rpm" "$appimage" dist/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lectern-linux
+          path: |
+            dist/Lectern_*_amd64.deb
+            dist/Lectern-*.x86_64.rpm
+            dist/Lectern_*_amd64.AppImage
+          if-no-files-found: error
+          retention-days: 5
+
+  # Builds the .apk and leaves it unsigned: this job runs the project's build scripts and
+  # its dependencies, so it is given no secrets. `android-sign` signs the file.
+  android:
+    name: Android apk
+    needs: preflight
+    if: ${{ needs.preflight.outputs.android == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      # What gen/android is built with (docs/building.md).
+      ANDROID_PLATFORM: android-37.0
+      ANDROID_BUILD_TOOLS: 37.0.0
+      ANDROID_NDK: 27.2.12479018
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # JDK 17 and the Android SDK's command-line tools ship with the runner image.
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android,armv7-linux-androideabi
+          rustup default stable
+          rustc --version
+          [[ -x ${JAVA_HOME_17_X64:-}/bin/java ]] || { echo "::error::no JDK 17 on this runner image"; exit 1; }
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          # `yes` is killed by SIGPIPE when sdkmanager is done, hence the `|| true`.
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" "platforms;$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK"
+          {
+            echo "JAVA_HOME=$JAVA_HOME_17_X64"
+            echo "NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK"
+          } >> "$GITHUB_ENV"
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # On by default when package.json names a package manager; see the top comment.
+          package-manager-cache: false
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      # One .apk for both phone ABIs (64-bit and 32-bit ARM), so there is a single file to
+      # pick. Without gen/android/keystore.properties Gradle leaves it unsigned.
+      - name: Build unsigned apk
+        working-directory: apps/client
+        run: pnpm tauri android build --ci --apk --target aarch64 --target armv7 -- --locked
+
+      - name: Verify the apk
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          out=apps/client/src-tauri/gen/android/app/build/outputs/apk
+          apk="$out/universal/release/app-universal-release-unsigned.apk"
+          find "$out" -name '*.apk' -exec ls -l {} +
+          [[ -s $apk ]] || { echo "::error::$apk is missing"; exit 1; }
+
+          "$tools/aapt2" dump badging "$apk" | sed -n 1p | tee badging.txt
+          grep -q "name='app.lectern.reader'" badging.txt || { echo "::error::wrong application id"; exit 1; }
+          grep -q "versionName='$VERSION'" badging.txt || { echo "::error::versionName is not $VERSION"; exit 1; }
+
+          abis=$(unzip -Z1 "$apk" | sed -nE 's#^lib/([^/]+)/liblectern_lib\.so$#\1#p' | sort | tr '\n' ' ')
+          echo "ABIs: $abis"
+          [[ $abis == "arm64-v8a armeabi-v7a " ]] || { echo "::error::expected arm64-v8a and armeabi-v7a, got '$abis'"; exit 1; }
+          # 16 KB page alignment of the native libraries (required from Android 15 on).
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          if "$tools/apksigner" verify "$apk" > /dev/null 2>&1; then
+            echo "::error::the apk is already signed; this job must not have a signing key"; exit 1
+          fi
+
+          mkdir -p dist
+          cp "$apk" "dist/Lectern_${VERSION}_android_unsigned.apk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lectern-android-unsigned
+          path: dist/Lectern_*_android_unsigned.apk
+          if-no-files-found: error
+          retention-days: 5
+
+  # Tag pushes only. Signs the .apk the `android` job built, with the key held in the
+  # `release` environment. No checkout and no project code runs here: only apksigner from
+  # the runner image's Android SDK.
+  android-sign:
+    name: Android apk (signed)
+    needs: [preflight, android]
+    if: ${{ needs.preflight.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      # SHA-256 of the release certificate (public). Updates only install over a copy
+      # signed with the same key, so a release signed with any other key must not go out.
+      ANDROID_CERT_SHA256: 12f761f325a596c285080aa666a9c4b9cdc8899044d57c64eb0a7d6403f1fc20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lectern-android-unsigned
+          path: dist
+
+      - name: Sign and verify
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            [[ -n ${!name:-} ]] || { echo "::error::secret $name is not set in the release environment (docs/releasing.md)"; exit 1; }
+          done
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          echo "build-tools: $tools"
+          unsigned="dist/Lectern_${VERSION}_android_unsigned.apk"
+          signed="dist/Lectern_${VERSION}_android.apk"
+          [[ -s $unsigned ]] || { echo "::error::$unsigned is missing"; exit 1; }
+
+          keystore="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$keystore"' EXIT
+          base64 -d <<< "$ANDROID_KEYSTORE_BASE64" > "$keystore"
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --v4-signing-enabled false --out "$signed" "$unsigned"
+          rm -f "$unsigned"
+
+          "$tools/apksigner" verify --print-certs "$signed" | tee certs.txt
+          grep -qi "certificate SHA-256 digest: $ANDROID_CERT_SHA256" certs.txt \
+            || { echo "::error::signed with a different certificate than $ANDROID_CERT_SHA256"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lectern-android
+          path: dist/Lectern_*_android.apk
+          if-no-files-found: error
+          retention-days: 5
+
   # Runs on tags and on dry runs alike, so the dry run exercises the exact checksum code
   # that a release uses. Read-only; `publish` is the only job that can write. A dry run
   # can build one platform (the `targets` input), so this runs when the jobs that were
   # asked for succeeded and the others were skipped.
   checksums:
     name: checksums
-    needs: [preflight, macos, ios]
+    needs: [preflight, macos, ios, linux, android, android-sign]
     if: >-
       ${{ !cancelled() && needs.preflight.result == 'success'
-      && (needs.macos.result == 'success' || needs.ios.result == 'success')
-      && needs.macos.result != 'failure' && needs.ios.result != 'failure' }}
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      && (needs.macos.result == 'success' || needs.ios.result == 'success'
+      || needs.linux.result == 'success' || needs.android.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -377,12 +648,25 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           BUILD_MACOS: ${{ needs.preflight.outputs.macos }}
           BUILD_IOS: ${{ needs.preflight.outputs.ios }}
+          BUILD_LINUX: ${{ needs.preflight.outputs.linux }}
+          BUILD_ANDROID: ${{ needs.preflight.outputs.android }}
+          PUBLISH: ${{ needs.preflight.outputs.publish }}
         run: |
           set -euo pipefail
           # Exactly the files the preflight said to build; a missing one fails here.
           files=()
           [[ $BUILD_MACOS != true ]] || files+=("Lectern_${VERSION}_universal.dmg")
           [[ $BUILD_IOS != true ]] || files+=("Lectern_${VERSION}_iOS_unsigned.ipa")
+          [[ $BUILD_LINUX != true ]] || files+=(
+            "Lectern_${VERSION}_amd64.deb" "Lectern-${VERSION}-1.x86_64.rpm" "Lectern_${VERSION}_amd64.AppImage")
+          # A release lists the signed .apk; a dry run has only the unsigned one.
+          if [[ $BUILD_ANDROID == true ]]; then
+            if [[ $PUBLISH == true ]]; then
+              files+=("Lectern_${VERSION}_android.apk")
+            else
+              files+=("Lectern_${VERSION}_android_unsigned.apk")
+            fi
+          fi
           (( ${#files[@]} > 0 )) || { echo "::error::nothing was built"; exit 1; }
           ls -l
           sha256sum "${files[@]}" > SHA256SUMS.txt
@@ -403,10 +687,10 @@ jobs:
           retention-days: 5
 
   # Tag pushes only. The implicit success() means every job in `needs` succeeded, and
-  # preflight builds both platforms on a tag; the step below also insists on both files.
+  # preflight builds every platform on a tag; the step below also insists on every file.
   publish:
     name: publish
-    needs: [preflight, macos, ios, checksums]
+    needs: [preflight, macos, ios, linux, android, android-sign, checksums]
     if: ${{ needs.preflight.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -433,15 +717,21 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
-          dmg="Lectern_${VERSION}_universal.dmg"
-          ipa="Lectern_${VERSION}_iOS_unsigned.ipa"
-          files=("dist/$dmg" "dist/$ipa" dist/SHA256SUMS.txt)
+          builds=(
+            "Lectern_${VERSION}_universal.dmg"
+            "Lectern_${VERSION}_iOS_unsigned.ipa"
+            "Lectern_${VERSION}_amd64.deb"
+            "Lectern-${VERSION}-1.x86_64.rpm"
+            "Lectern_${VERSION}_amd64.AppImage"
+            "Lectern_${VERSION}_android.apk"
+          )
+          files=("${builds[@]/#/dist/}" dist/SHA256SUMS.txt)
           for f in "${files[@]}"; do
             [[ -s $f ]] || { echo "::error::$f is missing"; exit 1; }
           done
-          # The checksums must cover exactly the two builds, and match them.
+          # The checksums must cover exactly these builds, and match them.
           listed=$(awk '{print $2}' dist/SHA256SUMS.txt | sort | tr '\n' ' ')
-          expected=$(printf '%s\n' "$dmg" "$ipa" | sort | tr '\n' ' ')
+          expected=$(printf '%s\n' "${builds[@]}" | sort | tr '\n' ' ')
           [[ $listed == "$expected" ]] || { echo "::error::SHA256SUMS.txt lists '$listed', expected '$expected'"; exit 1; }
           (cd dist && sha256sum -c SHA256SUMS.txt)
 

@@ -5,7 +5,10 @@ when a `vX.Y.Z` tag is pushed. It publishes a GitHub Release with:
 
 - `Lectern_<version>_universal.dmg`: macOS app (Apple Silicon + Intel), ad-hoc signed, not notarized
 - `Lectern_<version>_iOS_unsigned.ipa`: unsigned iOS app for sideloading with AltStore or Sideloadly
-- `SHA256SUMS.txt`: checksums of both
+- `Lectern_<version>_amd64.deb`, `Lectern-<version>-1.x86_64.rpm`, `Lectern_<version>_amd64.AppImage`:
+  Linux x86_64, built on Ubuntu 22.04 so they run on glibc 2.35 and later
+- `Lectern_<version>_android.apk`: Android app (arm64 + armv7 in one file), signed with the release key
+- `SHA256SUMS.txt`: checksums of all of them
 
 and `docs/releases/<version>.md` as the release text.
 
@@ -61,23 +64,27 @@ inside the `.dmg`.
      `Cargo.toml` so `Cargo.lock` follows);
    - `docs/releases/X.Y.Z.md`: what's new, how to install each build, known limitations.
      Copy the previous release's file as a starting point. It becomes the release body
-     (Markdown, no top-level title; the release is titled "Lectern X.Y.Z").
+     (Markdown, no top-level title; the release is titled "Lectern X.Y.Z"). Keep it to
+     short bullet points, one or two lines each, not paragraphs; link to the docs or an
+     earlier release for detail.
 3. **Dry run** on the release branch once the PR is merged. It builds as a release would,
    checks the files and prints the checksums in the job summary, but publishes nothing:
 
    ```sh
-   gh workflow run release.yml --ref release/X.Y.0               # both platforms
-   # or just one platform (instead of the line above, not as well): -f targets=macos | ios
-   # gh workflow run release.yml --ref release/X.Y.0 -f targets=ios
+   gh workflow run release.yml --ref release/X.Y.0               # every platform
+   # or just one (instead of the line above, not as well): -f targets=macos | ios | linux | android
+   # gh workflow run release.yml --ref release/X.Y.0 -f targets=linux
    sleep 5   # the new run takes a few seconds to appear
    gh run list --workflow release.yml --event workflow_dispatch --branch release/X.Y.0 --limit 1
    gh run watch <run-id>
    ```
 
    Check that the run `gh run list` shows is the one you just started (its time) before
-   watching it. The `.dmg` and `.ipa` are kept as workflow artifacts for 5 days; fetch
-   them with `gh run download <run-id>` and try them before tagging. The `targets` input
-   only exists for dry runs; a tag always builds both.
+   watching it. The builds are kept as workflow artifacts for 5 days; fetch them with
+   `gh run download <run-id>` and try them before tagging. A dry run never signs the
+   Android `.apk` (it comes out as `Lectern_<version>_android_unsigned.apk`, which Android
+   won't install; sign it locally with `apksigner` to try it). The `targets` input only
+   exists for dry runs; a tag always builds everything.
 4. **Tag and push** from the release branch:
 
    ```sh
@@ -87,8 +94,8 @@ inside the `.dmg`.
    ```
 
    The workflow checks that the tag is exactly `v` + the version in `tauri.conf.json` and
-   that the commit is on a `release/*` branch, builds both platforms, and creates the
-   release. If a job fails after the release was created, re-run the workflow: it
+   that the commit is on a `release/*` branch, builds every platform, signs the `.apk`
+   and creates the release. If a job fails after the release was created, re-run the workflow: it
    replaces the release's files and completes the release (not a draft, with the title
    and notes from the tagged commit) instead of failing.
 5. **Merge back:** open a PR from the release branch into `main` if it has changes `main`
@@ -99,15 +106,19 @@ inside the `.dmg`.
 | Job | Runner | On |
 |-----|--------|----|
 | `preflight`: versions agree, notes exist, tag matches and is on `release/*`; decides what to build | `ubuntu-latest` | tag, dispatch, PRs that change `release.yml` |
-| `macos`: `tauri build --target universal-apple-darwin --bundles dmg`, checks the signature and both architectures | `xcode-27` (Xcode 27.2) | tag, dispatch (unless `targets=ios`) |
-| `ios`: `tauri ios build --no-sign`, checks the `.ipa` layout, version and arm64 binary | `xcode-27` (Xcode 27.2) | tag, dispatch (unless `targets=macos`) |
+| `macos`: `tauri build --target universal-apple-darwin --bundles dmg`, checks the signature and both architectures | `xcode-27` (Xcode 27.2) | tag, dispatch (`targets=all` or `macos`) |
+| `ios`: `tauri ios build --no-sign`, checks the `.ipa` layout, version and arm64 binary | `xcode-27` (Xcode 27.2) | tag, dispatch (`targets=all` or `ios`) |
+| `linux`: `tauri build --bundles deb,rpm,appimage`, checks versions and the glibc it needs, installs the `.deb` and starts it and the AppImage on a virtual display | `ubuntu-22.04` | tag, dispatch (`targets=all` or `linux`) |
+| `android`: `tauri android build --apk` for arm64 + armv7, checks the id, version, ABIs and alignment; no secrets, leaves the `.apk` unsigned | `ubuntu-latest` | tag, dispatch (`targets=all` or `android`) |
+| `android-sign`: signs that `.apk` with `apksigner` and checks the certificate; the only job that sees the signing key (environment `release`) | `ubuntu-latest` | tag |
 | `checksums`: `SHA256SUMS.txt` of whatever was built, and the job summary | `ubuntu-latest` | tag, dispatch |
-| `publish`: `gh release create`, or upload + edit on a re-run (the only job with write access; needs both builds) | `ubuntu-latest` | tag |
+| `publish`: `gh release create`, or upload + edit on a re-run (the only job with write access; needs every build) | `ubuntu-latest` | tag |
 
 **Cost:** the repository is private, so macOS runner minutes count 10x against the
 Actions quota. A release (or a full dry run) builds from cold: the first dry run took about
-10 minutes for the macOS job and 4 for the iOS job, so roughly 140 quota minutes. Use `-f targets=…` when you only need to check one
-platform, and don't dispatch it casually. On pull requests that change the workflow only
+10 minutes for the macOS job and 4 for the iOS job, so roughly 140 quota minutes. The
+Linux and Android jobs run on Linux runners at the normal rate. Use `-f targets=…` when
+you only need to check one platform, and don't dispatch it casually. On pull requests that change the workflow only
 `preflight` runs.
 
 There are no build caches in this workflow on purpose: release files should come from
@@ -119,9 +130,34 @@ writing). If it is retired or misbehaves, `macos-26` with
 `DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer` is the fallback; update
 `runs-on` and `DEVELOPER_DIR` in both macOS jobs, and `.github/actionlint.yaml`.
 
+## Android signing key
+
+The `.apk` is signed with the release key (`lectern-release.jks`, alias `lectern`). Android
+only installs an update over a copy signed with the same key, so the key can never be
+replaced: keep the keystore and its passwords backed up outside this repository, and
+never commit them.
+
+CI gets the key from the GitHub **environment** `release`, whose deployment rule allows
+only `v*` tags, so a branch or pull request can't reach it even by editing the workflow.
+Its secrets:
+
+| Secret | Value |
+|--------|-------|
+| `ANDROID_KEYSTORE_BASE64` | `base64 -w0 lectern-release.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | the keystore password |
+| `ANDROID_KEY_ALIAS` | `lectern` |
+| `ANDROID_KEY_PASSWORD` | the key password |
+
+`android-sign` refuses to continue if a secret is missing or if the signed `.apk` doesn't
+carry the certificate in `ANDROID_CERT_SHA256` (the release certificate's SHA-256, set in
+the workflow). Only that job has the secrets: the `android` job, which runs the build and
+its dependencies, produces an unsigned `.apk` and never sees the key.
+
+To sign a local build with the same key, see "Release signing" in [building.md](building.md).
+
 ## Adding signing and notarization later
 
-Nothing here needs Apple credentials today. When there is a paid Apple Developer account:
+Nothing here needs Apple credentials today. The Apple secrets belong in the same `release` environment as the Android key. When there is a paid Apple Developer account:
 
 **Where the secrets go.** Put them in a protected GitHub **environment** (for example
 `release`) whose deployment rules allow only `v*` tags, not in repository secrets, and add

@@ -44,7 +44,7 @@ Repository layout:
   in `tauri.conf.json`.
 - **iOS:** see [ios.md](ios.md). It needs a Mac.
 
-Publishing a release (the macOS `.dmg` and iOS `.ipa` built in CI): see [releasing.md](releasing.md).
+Publishing a release (macOS, iOS, Linux and Android builds made in CI): see [releasing.md](releasing.md).
 
 ### Environment
 
