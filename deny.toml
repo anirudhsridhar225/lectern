@@ -21,12 +21,7 @@ all-features = true
 # Unmaintained crates deep in the Tauri/GTK tree are outside our control; only
 # flag the ones we depend on directly.
 unmaintained = "workspace"
-ignore = [
-  # webauthn-rs 0.6 -> crypto-glue pins rsa 0.10.0-rc (needs its `sha2` feature, gone in 0.10.0),
-  # which cargo-deny treats as < the fixed 0.10.0. Marvin is a private-key decryption timing
-  # attack; WebAuthn only verifies RS256 signatures with public keys. Drop once crypto-glue moves to rsa 0.10.
-  { id = "RUSTSEC-2023-0071", reason = "rsa 0.10.0-rc via webauthn-rs/crypto-glue; public-key verify only" },
-]
+ignore = []
 
 [licenses]
 # Permissive licenses plus MPL-2.0. Add to this list deliberately, not to silence a failure.
@@ -44,7 +39,7 @@ allow = [
   "CC0-1.0",
   "BSL-1.0",
   "CDLA-Permissive-2.0",
-  # File-level copyleft; fine for an app that doesn't modify them (webauthn-rs, cssparser).
+  # File-level copyleft; fine for an app that doesn't modify them (cssparser).
   "MPL-2.0",
 ]
 confidence-threshold = 0.9

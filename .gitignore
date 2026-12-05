@@ -6,8 +6,6 @@ apps/client/src-tauri/gen/schemas/
 .vite/
 *.db
 *.db-*
-sync-data/
 .env
-deploy/.env.prod
 !apps/client/src-tauri/tests/fixtures/*.db
 .claude/skills/

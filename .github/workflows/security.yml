@@ -74,7 +74,7 @@ jobs:
           ghcr.io/zizmorcore/zizmor:1.32.0@sha256:3014cc8f68f663935f69b3c3e0e41f5ce102b268d97db13db0f62208747f860d
           --offline --no-progress .github/workflows .github/dependabot.yml
 
-  # bans, licenses and sources from deny.toml, per Cargo workspace. Advisories
+  # bans, licenses and sources from deny.toml. Advisories
   # change under an unchanged lockfile, so they run in audit.yml instead.
   deps-policy:
     name: deps-policy
@@ -85,19 +85,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: cargo deny (Cargo.toml)
+      - name: cargo deny
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           manifest-path: Cargo.toml
-          command: check
-          command-arguments: bans licenses sources
-          arguments: --all-features
-
-      - name: cargo deny (crates/server/Cargo.toml)
-        if: ${{ !cancelled() }}
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        with:
-          manifest-path: crates/server/Cargo.toml
           command: check
           command-arguments: bans licenses sources
           arguments: --all-features

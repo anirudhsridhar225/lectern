@@ -4,8 +4,8 @@ name: E2E
 # each. Lectern syncs on the local network only: direct addresses and mDNS, no relays.
 # No second machine needed. See apps/client/src-tauri/src/p2p/tests.rs.
 #
-# browser: the headless-Chrome checks in scripts/e2e (issue #4), via scripts/e2e/run.sh,
-# the same entry point the local pipeline uses.
+# browser: the headless-Chrome check of the client UI in scripts/e2e (issue #4), via
+# scripts/e2e/run.sh, the same entry point the local pipeline uses.
 #
 # Caches (rust-cache, setup-node's pnpm store) carry `zizmor: ignore[cache-poisoning]`:
 # nothing here publishes artifacts, and main/release runs only restore caches that
@@ -97,48 +97,11 @@ jobs:
   browser:
     name: browser
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    # Same stack as compose.yaml; scripts/e2e/run.sh loads .env.example, which
-    # points the server at these ports.
-    services:
-      postgres:
-        image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
-        env:
-          POSTGRES_USER: lectern
-          POSTGRES_PASSWORD: lectern
-          POSTGRES_DB: lectern
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U lectern"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
-      mailpit:
-        image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
-        ports:
-          - 8025:8025
-          - 1025:1025
-        options: >-
-          --health-cmd "/mailpit readyz"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustc --version
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: # zizmor: ignore[cache-poisoning]
-          # Only the server workspace is built here (see Cargo.toml).
-          workspaces: crates/server -> target
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -153,23 +116,18 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm -C apps/client build
 
-      # run.sh builds it too; a step of its own keeps build and test time apart.
-      - name: Build lectern-server
-        run: cargo build --locked --manifest-path crates/server/Cargo.toml
-
       # The runner image ships Google Chrome, not a `chromium` binary. Its setuid
       # sandbox helper works under Ubuntu's user-namespace restrictions, so the
-      # scripts keep Chrome's sandbox on.
+      # script keeps Chrome's sandbox on.
       - name: Browser e2e
         env:
           LECTERN_E2E_CHROMIUM: google-chrome
           LECTERN_E2E_SHOTS: ${{ runner.temp }}/e2e/shots
-          LECTERN_E2E_LOG: ${{ runner.temp }}/e2e/server.log
         run: |
           google-chrome --version
           scripts/e2e/run.sh
 
-      - name: Upload server log and screenshots
+      - name: Upload screenshots
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

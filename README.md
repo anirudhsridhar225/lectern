@@ -10,8 +10,6 @@ apps/client/      Tauri v2 app
   src-tauri/      Rust core: SQLite store, feed fetching/parsing, library files, P2P sync (iroh)
 apps/site/        Landing page (static Vite + Svelte; `mise run dev:site`, deploy apps/site/dist)
 crates/proto/     Wire types (records, P2P protocols)
-crates/server/    The old sync + accounts server. The app no longer uses it; it's being removed.
-deploy/           Server Dockerfile and production compose example (goes with the server)
 scripts/          env.sh (toolchain env), android.sh (build/install/dev)
 docs/             building.md, ios.md
 ```

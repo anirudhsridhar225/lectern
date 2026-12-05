@@ -50,12 +50,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: # zizmor: ignore[cache-poisoning]
-          # Two Cargo workspaces: the root and crates/server (see Cargo.toml).
-          workspaces: |
-            . -> target
-            crates/server -> target
+      - name: Rust cache # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -72,7 +68,7 @@ jobs:
       # failure doesn't hide the results of the others.
       - name: rustfmt
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: scripts/cargo-all.sh fmt --all --check
+        run: cargo fmt --all --check
 
       - name: svelte-check
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -96,30 +92,12 @@ jobs:
 
       - name: clippy
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/cargo-all.sh clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
     name: test
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    services:
-      # Server integration tests create a database per test. Drop this
-      # service once the server crate is retired (docs/plans/p2p-local-first.md).
-      postgres:
-        image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
-        env:
-          POSTGRES_USER: lectern
-          POSTGRES_PASSWORD: lectern
-          POSTGRES_DB: lectern
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U lectern"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
-    env:
-      DATABASE_URL: postgres://lectern:lectern@localhost:5432/lectern
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,12 +114,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: # zizmor: ignore[cache-poisoning]
-          # Two Cargo workspaces: the root and crates/server (see Cargo.toml).
-          workspaces: |
-            . -> target
-            crates/server -> target
+      - name: Rust cache # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -159,7 +133,7 @@ jobs:
       - name: cargo test
         run: |
           set -o pipefail
-          scripts/cargo-all.sh test --workspace --locked 2>&1 | tee test-output.log
+          cargo test --workspace --locked 2>&1 | tee test-output.log
 
       - name: Upload test output
         if: ${{ failure() }}

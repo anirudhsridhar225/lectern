@@ -5,9 +5,9 @@
 useDefault = true
 
 [[allowlists]]
-# Throwaway keys generated for the mock OpenID / Sign in with Apple providers in
-# crates/server/tests (see crates/server/tests/fixtures/README.md). Not used
-# outside the tests.
+# Throwaway keys generated for the mock OpenID / Sign in with Apple providers in the
+# tests of the old sync server. The server (crates/server) has been removed, but the
+# secrets job scans the whole history, where these files still exist.
 description = "server test fixture keys"
 targetRules = ["private-key"]
 paths = [

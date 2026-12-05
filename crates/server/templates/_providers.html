@@ -1,8 +1,0 @@
-{% if !providers.is_empty() %}
-<div class="providers">
-  {% for p in providers %}
-  <a class="btn provider {{ p.id }}" href="/auth/{{ p.id }}/start">Continue with {{ p.label }}</a>
-  {% endfor %}
-</div>
-<div class="or"><span>or</span></div>
-{% endif %}
