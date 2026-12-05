@@ -1,21 +1,6 @@
 [tools]
 pnpm = "latest"
 
-[env]
-_.file = ".env"
-
-[tasks."db:up"]
-description = "Start Postgres and Mailpit for local development"
-run = "docker compose up -d --wait"
-
-[tasks."db:down"]
-description = "Stop the local dev stack"
-run = "docker compose down"
-
-[tasks."dev:server"]
-description = "Run the sync/auth server against the local dev stack"
-run = "cargo run --manifest-path crates/server/Cargo.toml"
-
 [tasks.dev]
 description = "Run the desktop app with hot reload"
 dir = "apps/client"
@@ -27,19 +12,19 @@ dir = "apps/site"
 run = "pnpm dev"
 
 [tasks.test]
-description = "Rust tests (server integration tests need `mise run db:up`), Svelte type check and client unit tests"
-run = ["scripts/cargo-all.sh test --workspace --locked", "pnpm -C apps/client check", "pnpm -C apps/client test"]
+description = "Rust tests, Svelte type check and client unit tests"
+run = ["cargo test --workspace --locked", "pnpm -C apps/client check", "pnpm -C apps/client test"]
 
 [tasks.lint]
 description = "rustfmt check, clippy and svelte-check (what the pre-commit hook runs)"
-run = ["scripts/cargo-all.sh fmt --all --check", "scripts/cargo-all.sh clippy --workspace --all-targets --locked -- -D warnings", "pnpm -C apps/client check"]
+run = ["cargo fmt --all --check", "cargo clippy --workspace --all-targets --locked -- -D warnings", "pnpm -C apps/client check"]
 
 [tasks.fmt]
 description = "Format Rust code"
-run = "scripts/cargo-all.sh fmt --all"
+run = "cargo fmt --all"
 
 [tasks.pipeline]
-description = "Full local pipeline: lint, build, tests, browser e2e (starts the dev stack). Same as pre-push."
+description = "Full local pipeline: lint, build, tests, browser e2e. Same as pre-push."
 run = "scripts/pipeline.sh"
 
 [tasks."pipeline:quick"]
@@ -57,9 +42,5 @@ run = "scripts/android.sh build"
 run = "scripts/android.sh dev"
 
 [tasks."test:ui"]
-description = "Client Devices/sync UI in headless Chromium against a fake core (no server needed)"
+description = "Client Devices/sync UI in headless Chromium against a fake core"
 run = ["pnpm -C apps/client build", "node scripts/e2e/devices-ui.mjs"]
-
-[tasks."test:browser"]
-description = "Hosted sign-in pages + passkeys in headless Chromium (needs db:up and dev:server running)"
-run = ["node scripts/e2e/hosted-pages.mjs", "node scripts/e2e/passkeys.mjs"]
