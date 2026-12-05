@@ -1,0 +1,41 @@
+{
+  "name": "Lectern",
+  "subtitle": "A reader for RSS feeds, EPUBs and PDFs that keeps everything on your device.",
+  "description": "The official source for Lectern, an all-in-one reader for RSS feeds, EPUBs and PDFs. Everything lives on your device; pair your devices and sync them directly over the same Wi-Fi, with no account and no server.",
+  "iconURL": "https://raw.githubusercontent.com/anirudhsridhar225/lectern/main/altstore/icon.png",
+  "website": "https://github.com/anirudhsridhar225/lectern",
+  "tintColor": "#C2410C",
+  "featuredApps": ["app.lectern.reader"],
+  "apps": [
+    {
+      "name": "Lectern",
+      "bundleIdentifier": "app.lectern.reader",
+      "developerName": "Anirudh Sridhar",
+      "subtitle": "RSS feeds, EPUBs and PDFs in one reader.",
+      "localizedDescription": "Lectern is an all-in-one reader for RSS feeds, EPUBs and PDFs. Everything lives on your device: no account, no server.\n\n• RSS, Atom and JSON Feed reader with folders, unread and starred articles, search, feed auto-discovery, OPML import and export, and a clean reader view.\n• Library with every PDF and EPUB, covers, reading progress and Continue reading.\n• PDF viewer with continuous scroll, pinch to zoom, outline, jump to page and dark pages.\n• EPUB reader, paginated or scrolled, with table of contents, fonts, size, spacing and light, sepia and dark themes.\n• Device-to-device sync on the same Wi-Fi: feeds, read and starred state, library, reading position and the book files themselves. Pair with a QR code or pairing key, then tap Sync now. Nothing syncs on its own.\n\nOn iPhone and iPad, the Nearby list stays empty; pair with the QR code or the pairing key instead.",
+      "iconURL": "https://raw.githubusercontent.com/anirudhsridhar225/lectern/main/altstore/icon.png",
+      "tintColor": "#C2410C",
+      "category": "utilities",
+      "screenshots": [],
+      "versions": [
+        {
+          "version": "0.1.1",
+          "buildVersion": "0.1.1",
+          "date": "2026-11-27T13:21:35Z",
+          "localizedDescription": "A new look. Lectern 0.1.1 redraws the whole app in black and white, with square corners and flat surfaces. Nothing about how the app works or what it stores changes.\n\n• Light is pure white with black text; Dark is pure black with near-white text.\n• Square corners and no drop shadows; thin borders separate cards, panels and inputs.\n• Colour is kept for errors, stars, generated book covers and feed icons.\n• Links inside books are now underlined.\n• 0.1.0 and 0.1.1 sync with each other, so you can update your devices one at a time.",
+          "downloadURL": "https://github.com/anirudhsridhar225/lectern/releases/download/v0.1.1/Lectern_0.1.1_iOS_unsigned.ipa",
+          "size": 11588372,
+          "minOSVersion": "15.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "Lectern uses the camera to scan the QR code shown by your other device when you pair them.",
+          "NSLocalNetworkUsageDescription": "Lectern looks for your other devices on this network so they can pair and sync directly."
+        }
+      }
+    }
+  ],
+  "news": []
+}

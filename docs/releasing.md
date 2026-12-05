@@ -93,6 +93,14 @@ inside the `.dmg`.
    and notes from the tagged commit) instead of failing.
 5. **Merge back:** open a PR from the release branch into `main` if it has changes `main`
    doesn't (the version bump, the notes, cherry-picks).
+6. **Update the AltStore source** on `main`: add the new version as the **first** entry of
+   `versions` in [`altstore/source.json`](../altstore/source.json), with `version` and
+   `buildVersion` equal to the release version, the release's `.ipa` URL as `downloadURL`,
+   and its exact size in bytes as `size`. AltStore offers the update as soon as this is
+   merged. If the app's usage strings (`src-tauri/Info.ios.plist`) or entitlements
+   changed, update `appPermissions` to match, or AltStore refuses to install the app.
+   Users add the source in AltStore with
+   `https://raw.githubusercontent.com/anirudhsridhar225/lectern/main/altstore/source.json`.
 
 ## What the workflow runs
 
