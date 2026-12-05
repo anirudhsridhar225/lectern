@@ -37,7 +37,7 @@ rand = "0.10"
 thiserror = "2"
 iroh = "1.4"
 iroh-mdns-address-lookup = "0.6"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-barcode-scanner = "2.5"
