@@ -132,7 +132,7 @@ writing). If it is retired or misbehaves, `macos-26` with
 
 ## Android signing key
 
-The `.apk` is signed with the release key (`lectern-release.jks`, alias `lectern`). Android
+The `.apk` is signed with the release key (`lectern-release.jks`, alias `my-key-alias`). Android
 only installs an update over a copy signed with the same key, so the key can never be
 replaced: keep the keystore and its passwords backed up outside this repository, and
 never commit them.
@@ -145,7 +145,7 @@ Its secrets:
 |--------|-------|
 | `ANDROID_KEYSTORE_BASE64` | `base64 -w0 lectern-release.jks` |
 | `ANDROID_KEYSTORE_PASSWORD` | the keystore password |
-| `ANDROID_KEY_ALIAS` | `lectern` |
+| `ANDROID_KEY_ALIAS` | `my-key-alias` |
 | `ANDROID_KEY_PASSWORD` | the key password |
 
 `android-sign` refuses to continue if a secret is missing or if the signed `.apk` doesn't

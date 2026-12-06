@@ -578,7 +578,7 @@ jobs:
       VERSION: ${{ needs.preflight.outputs.version }}
       # SHA-256 of the release certificate (public). Updates only install over a copy
       # signed with the same key, so a release signed with any other key must not go out.
-      ANDROID_CERT_SHA256: 12f761f325a596c285080aa666a9c4b9cdc8899044d57c64eb0a7d6403f1fc20
+      ANDROID_CERT_SHA256: 0554de4186ffd1127aa3276adcdac469de758d421b6c06b06268d3134a8cf921
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

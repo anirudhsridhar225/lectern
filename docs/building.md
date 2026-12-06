@@ -131,17 +131,15 @@ pnpm tauri android build --aab
 **Release signing:** `gen/android/app/build.gradle.kts` signs release builds with the key
 named in `apps/client/src-tauri/gen/android/keystore.properties`. That file is gitignored;
 without it a release build still works and its APK is left unsigned
-(`app-<abi>-release-unsigned.apk`), which Android refuses to install. To sign:
-
-```sh
-keytool -genkey -v -keystore ~/lectern-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias lectern
-```
+(`app-<abi>-release-unsigned.apk`), which Android refuses to install. To sign with the
+release key (`lectern-release.jks`, alias `my-key-alias`; see "Android signing key" in
+[releasing.md](releasing.md)), point this file at it:
 
 ```properties
 # apps/client/src-tauri/gen/android/keystore.properties
 storeFile=/absolute/path/to/lectern-release.jks
 storePassword=<keystore password>
-keyAlias=lectern
+keyAlias=my-key-alias
 password=<key password>
 ```
 
