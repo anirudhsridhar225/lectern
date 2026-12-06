@@ -11,3 +11,4 @@ sync-data/
 deploy/.env.prod
 !apps/client/src-tauri/tests/fixtures/*.db
 .claude/skills/
+apps/client/src-tauri/gen/android/keystore.properties

@@ -44,7 +44,7 @@ Repository layout:
   in `tauri.conf.json`.
 - **iOS:** see [ios.md](ios.md). It needs a Mac.
 
-Publishing a release (the macOS `.dmg` and iOS `.ipa` built in CI): see [releasing.md](releasing.md).
+Publishing a release (macOS, iOS, Linux and Android builds made in CI): see [releasing.md](releasing.md).
 
 ### Environment
 
@@ -128,12 +128,24 @@ pnpm tauri android build --aab
 
 `scripts/android.sh build|install|dev|release` wraps the same commands.
 
-**Release signing:** release APKs are unsigned until you add signing. Create a
-keystore (`keytool -genkey -v -keystore ~/lectern-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias lectern`),
-write `apps/client/src-tauri/gen/android/keystore.properties` (`storeFile`,
-`storePassword`, `keyAlias`, `password`), and add a `signingConfigs.release`
-block that reads it to `gen/android/app/build.gradle.kts`, as described in
-the Tauri "Android code signing" guide. Do not commit the keystore.
+**Release signing:** `gen/android/app/build.gradle.kts` signs release builds with the key
+named in `apps/client/src-tauri/gen/android/keystore.properties`. That file is gitignored;
+without it a release build still works and its APK is left unsigned
+(`app-<abi>-release-unsigned.apk`), which Android refuses to install. To sign with the
+release key (`lectern-release.jks`, alias `my-key-alias`; see "Android signing key" in
+[releasing.md](releasing.md)), point this file at it:
+
+```properties
+# apps/client/src-tauri/gen/android/keystore.properties
+storeFile=/absolute/path/to/lectern-release.jks
+storePassword=<keystore password>
+keyAlias=my-key-alias
+password=<key password>
+```
+
+`storeFile` must be an absolute path (`~` is not expanded). Signed APKs are named
+`app-<abi>-release.apk`. Never commit the keystore or the passwords, and keep a backup:
+updates only install over a copy signed with the same key.
 
 **Logs:** `adb logcat | grep -iE 'lectern|RustStdoutStderr|chromium'`. To
 inspect the WebView, open `chrome://inspect` in desktop Chrome (debug builds only).

@@ -1,6 +1,6 @@
 [package]
 name = "lectern"
-version = "0.1.1"
+version = "0.1.2"
 description = "RSS, EPUB and PDF reader with sync"
 edition = "2021"
 publish = false
