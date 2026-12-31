@@ -5,16 +5,12 @@
   import Favicon from "../common/Favicon.svelte";
   import { longpress } from "../../lib/actions";
   import { nav } from "../../lib/nav.svelte";
-  import { feeds, view, feedUI, groupFeeds, selectSource } from "../../lib/feeds.svelte";
+  import {
+    feeds, view, feedUI, groupFeeds, selectSource, collapsedFolders, toggleFolder,
+  } from "../../lib/feeds.svelte";
   import type { Feed } from "../../lib/api";
 
   const groups = $derived(groupFeeds(feeds.list));
-
-  let collapsed = $state<Record<string, boolean>>(JSON.parse(localStorage.getItem("feeds.collapsed") || "{}"));
-  function toggle(name: string) {
-    collapsed[name] = !collapsed[name];
-    localStorage.setItem("feeds.collapsed", JSON.stringify(collapsed));
-  }
 
   const inFeeds = $derived(nav.section === "feeds");
   const feedActive = (id: string) => inFeeds && view.source.kind === "feed" && view.source.id === id;
@@ -22,6 +18,9 @@
 
   function menu(feed: Feed, x: number, y: number) {
     feedUI.menu = { feed, x, y };
+  }
+  function folderMenu(name: string, x: number, y: number) {
+    feedUI.folderMenu = { name, x, y };
   }
   function openFeedMenu(e: MouseEvent, feed: Feed) {
     e.stopPropagation();
@@ -52,21 +51,22 @@
   {#each groups as g (g.name)}
     {#if g.name}
       <div class="folder">
-        <button class="item" class:active={folderActive(g.name)} onclick={() => selectSource({ kind: "folder", name: g.name })}>
+        <button class="item" class:active={folderActive(g.name)} onclick={() => selectSource({ kind: "folder", name: g.name })}
+          use:longpress={(x, y) => folderMenu(g.name, x, y)}>
           <span
             class="chev"
-            class:closed={collapsed[g.name]}
+            class:closed={collapsedFolders[g.name]}
             role="button"
             tabindex="-1"
-            aria-label={collapsed[g.name] ? "Expand folder" : "Collapse folder"}
-            onclick={(e) => { e.stopPropagation(); toggle(g.name); }}
+            aria-label={collapsedFolders[g.name] ? "Expand folder" : "Collapse folder"}
+            onclick={(e) => { e.stopPropagation(); toggleFolder(g.name); }}
             onkeydown={() => {}}
           ><Icon name="chevron-down" size={14} stroke={2.2} /></span>
           <span class="ic"><Icon name="folder" size={17} /></span>
           <span class="label">{g.name}</span>
           {#if g.unread}<span class="count">{fmt(g.unread)}</span>{/if}
         </button>
-        {#if !collapsed[g.name]}
+        {#if !collapsedFolders[g.name]}
           <div class="children">
             {#each g.feeds as f (f.id)}{@render feedRow(f)}{/each}
           </div>

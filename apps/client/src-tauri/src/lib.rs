@@ -55,6 +55,7 @@ pub fn run() {
             feeds::mark_all_read,
             feeds::add_feed,
             feeds::update_feed,
+            feeds::rename_folder,
             feeds::remove_feed,
             feeds::refresh_feeds,
             feeds::import_opml,

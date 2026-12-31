@@ -26,9 +26,13 @@
   function onkeydown(e: KeyboardEvent) {
     if (nav.section !== "feeds" || nav.openBook || isTyping(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (feedUI.addOpen || feedUI.edit || feedUI.menu || confirmState.req) return;
+    if (feedUI.addOpen || feedUI.edit || feedUI.renameFolder || feedUI.menu || feedUI.folderMenu || confirmState.req) return;
     const a = selected;
     switch (e.key) {
+      case "F2":
+        if (view.source.kind !== "folder") return;
+        feedUI.renameFolder = { name: view.source.name };
+        break;
       case "j": case "ArrowDown": if (e.key === "ArrowDown" && !media.desktop) return; step(1); break;
       case "k": case "ArrowUp": if (e.key === "ArrowUp" && !media.desktop) return; step(-1); break;
       case "s": if (a) setStarred(a.id, !a.starred); break;
