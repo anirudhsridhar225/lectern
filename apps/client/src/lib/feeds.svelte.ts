@@ -42,7 +42,19 @@ export const feedUI = $state({
   addOpen: false,
   edit: null as { feed: Feed; focus: "title" | "folder" } | null,
   menu: null as { feed: Feed; x: number; y: number } | null,
+  folderMenu: null as { name: string; x: number; y: number } | null,
+  renameFolder: null as { name: string } | null,
 });
+
+/** Which folders the sidebar has collapsed (kept across restarts). */
+export const collapsedFolders = $state<Record<string, boolean>>(
+  JSON.parse(localStorage.getItem("feeds.collapsed") || "{}"),
+);
+
+export function toggleFolder(name: string) {
+  collapsedFolders[name] = !collapsedFolders[name];
+  localStorage.setItem("feeds.collapsed", JSON.stringify(collapsedFolders));
+}
 
 // ---------- feeds ----------
 
@@ -140,6 +152,20 @@ export async function addFeed(url: string, folder?: string) {
 
 export async function updateFeed(feed: Feed, title: string, folder: string) {
   await api.updateFeed(feed.id, title, folder);
+  await loadFeeds();
+}
+
+export async function renameFolder(oldName: string, newName: string) {
+  await api.renameFolder(oldName, newName);
+  // Keep the renamed folder selected, and its collapsed state.
+  if (view.source.kind === "folder" && view.source.name === oldName) {
+    view.source = { kind: "folder", name: newName };
+  }
+  if (oldName in collapsedFolders) {
+    collapsedFolders[newName] = collapsedFolders[oldName];
+    delete collapsedFolders[oldName];
+    localStorage.setItem("feeds.collapsed", JSON.stringify(collapsedFolders));
+  }
   await loadFeeds();
 }
 

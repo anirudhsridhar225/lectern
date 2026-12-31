@@ -7,7 +7,8 @@
   import Icon from "../common/Icon.svelte";
   import { api, type Feed } from "../../lib/api";
   import {
-    feedUI, folderNames, addFeed, updateFeed, removeFeed, refresh, selectSource, loadFeeds, articles,
+    feedUI, folderNames, addFeed, updateFeed, renameFolder, removeFeed, refresh, selectSource, loadFeeds,
+    articles,
   } from "../../lib/feeds.svelte";
   import { importOpmlFlow } from "../../lib/opml";
   import { toast, confirmDialog } from "../../lib/ui.svelte";
@@ -80,6 +81,39 @@
       toast(`Couldn't save: ${errMsg(err)}`, "error");
     } finally {
       saving = false;
+    }
+  }
+
+  // ---- rename folder ----
+  let folderName = $state("");
+  let folderSaving = $state(false);
+  let folderNameEl: HTMLInputElement | undefined = $state();
+
+  $effect(() => {
+    const rf = feedUI.renameFolder;
+    if (!rf) return;
+    folderName = rf.name;
+    folderSaving = false;
+    setTimeout(() => {
+      folderNameEl?.focus();
+      folderNameEl?.select();
+    }, 60);
+  });
+
+  async function submitFolderRename(e?: Event) {
+    e?.preventDefault();
+    const rf = feedUI.renameFolder;
+    if (!rf) return;
+    const next = folderName.trim();
+    if (!next) return;
+    folderSaving = true;
+    try {
+      await renameFolder(rf.name, next);
+      feedUI.renameFolder = null;
+    } catch (err) {
+      toast(`Couldn't rename folder: ${errMsg(err)}`, "error");
+    } finally {
+      folderSaving = false;
     }
   }
 
@@ -160,6 +194,12 @@
     return items;
   });
 
+  const folderMenuItems = $derived.by((): MenuItem[] => {
+    const name = feedUI.folderMenu?.name;
+    if (!name) return [];
+    return [{ label: "Rename…", icon: "edit", run: () => (feedUI.renameFolder = { name }) }];
+  });
+
   const folders = $derived(folderNames());
 </script>
 
@@ -219,8 +259,24 @@
   {/snippet}
 </Dialog>
 
+<Dialog open={!!feedUI.renameFolder} title="Rename folder" onclose={() => (feedUI.renameFolder = null)}>
+  <form class="form" onsubmit={submitFolderRename} id="rename-folder-form">
+    <label class="field">
+      <span>Name</span>
+      <input class="input" bind:this={folderNameEl} bind:value={folderName} disabled={folderSaving} />
+    </label>
+  </form>
+  {#snippet actions()}
+    <button class="btn" onclick={() => (feedUI.renameFolder = null)}>Cancel</button>
+    <button class="btn btn-primary" type="submit" form="rename-folder-form" disabled={folderSaving || !folderName.trim()}>Save</button>
+  {/snippet}
+</Dialog>
+
 {#if feedUI.menu}
   <ContextMenu items={menuItems} x={feedUI.menu.x} y={feedUI.menu.y} title={feedUI.menu.feed.title} onclose={() => (feedUI.menu = null)} />
+{/if}
+{#if feedUI.folderMenu}
+  <ContextMenu items={folderMenuItems} x={feedUI.folderMenu.x} y={feedUI.folderMenu.y} title={feedUI.folderMenu.name} onclose={() => (feedUI.folderMenu = null)} />
 {/if}
 
 <style>

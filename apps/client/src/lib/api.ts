@@ -79,6 +79,9 @@ export const api = {
   addFeed: (url: string, folder?: string) => invoke<string>("add_feed", { url, folder }),
   updateFeed: (id: string, title?: string, folder?: string) =>
     invoke<void>("update_feed", { id, title, folder }),
+  /** Rename a folder (moves every feed in it; an existing folder with the new name is merged). */
+  renameFolder: (oldName: string, newName: string) =>
+    invoke<void>("rename_folder", { oldName, newName }),
   removeFeed: (id: string) => invoke<void>("remove_feed", { id }),
   refreshFeeds: (feedId?: string) => invoke<RefreshResult>("refresh_feeds", { feedId }),
   listArticles: (query: ArticleQuery) => invoke<ArticleSummary[]>("list_articles", { query }),

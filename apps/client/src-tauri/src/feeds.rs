@@ -473,6 +473,23 @@ pub fn update_feed(
 }
 
 #[tauri::command]
+pub fn rename_folder(state: State<'_, AppState>, old_name: String, new_name: String) -> Result<()> {
+    let new_name = new_name.trim();
+    if new_name.is_empty() {
+        return Err(anyhow::anyhow!("Folder name can't be empty").into());
+    }
+    if new_name == old_name {
+        return Ok(());
+    }
+    let db = state.db();
+    db.execute(
+        "UPDATE feeds SET folder=?2, updated_at=?3, device_id=?4, dirty=1 WHERE folder=?1 AND deleted=0",
+        params![old_name, new_name, now_ms(), state.device_id],
+    )?;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn remove_feed(state: State<'_, AppState>, id: String) -> Result<()> {
     let db = state.db();
     db.execute(
